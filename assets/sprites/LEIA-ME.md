@@ -23,7 +23,7 @@ então pode ter qualquer quantidade de quadros por animação.
 
 As velocidades ficam em `ANIM_FPS`, em `scripts/game_view.gd`.
 
-## Arena e itens — arquivos soltos nesta pasta
+## Arena — arquivos soltos nesta pasta
 
 | Arquivo | O que é |
 |---|---|
@@ -33,6 +33,14 @@ As velocidades ficam em `ANIM_FPS`, em `scripts/game_view.gd`.
 | `fallen.png` | Bloco que cai na morte súbita |
 | `bomb.png` | Bomba |
 | `flame.png` | Fogo da explosão |
+
+## Itens — `items/item_<nome>.png`
+
+Item sem PNG continua como bloco colorido com a sigla (B+, F+...). O mesmo sprite aparece
+na arena e na legenda de itens da sala de espera.
+
+| Arquivo | O que é |
+|---|---|
 | `item_bomb_up.png` | Bomba +1 |
 | `item_fire_up.png` | Fogo +1 |
 | `item_full_fire.png` | Fogo Máximo |

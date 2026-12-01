@@ -9,6 +9,8 @@ extends PanelContainer
 ## lose(key): item consumido (coração): a linha pisca em vermelho e é apagada.
 
 const MenuStyle = preload("res://scripts/menu_style.gd")
+const ItemIcon = preload("res://scripts/item_icon.gd")
+const ICON_PX := 24.0       # ícone do item antes do ">" de cada linha
 
 const TYPE_CPS := 38.0      # letras por segundo ao digitar
 const DELETE_CPS := 70.0    # letras por segundo ao apagar
@@ -43,7 +45,7 @@ func _ready() -> void:
 	vb.add_child(_list)
 
 
-## entries: Array de {key: String, text: String, timer: float}
+## entries: Array de {key: String, text: String, timer: float, item: int (ícone; 0 = sem)}
 func set_entries(entries: Array) -> void:
 	var seen := {}
 	for e in entries:
@@ -51,15 +53,21 @@ func set_entries(entries: Array) -> void:
 		var text: String = "> " + String(e.text).to_upper()
 		var timer: float = e.get("timer", -1.0)
 		var quiet: bool = e.get("quiet", false)
+		var item: int = e.get("item", 0)
 		seen[key] = true
 		if _suppress.has(key):
 			if _clock < float(_suppress[key]):
 				continue
 			_suppress.erase(key)
 		if not _rows.has(key):
-			_add_row(key, text, timer)
+			_add_row(key, text, timer, item)
 			continue
 		var r: Dictionary = _rows[key]
+		var icon = r.icon
+		if icon.item != item:   # ex.: Alcance virou Alcance máx. (Fogo +1 -> Fogo Máximo)
+			icon.item = item
+			icon.visible = item > 0
+			icon.queue_redraw()
 		if r.text != text:
 			var label: Label = r.label
 			label.text = text
@@ -77,7 +85,7 @@ func set_entries(entries: Array) -> void:
 			_rows.erase(key)
 			r.deleting = true
 			r.shown = minf(r.shown, r.text.length())
-			(r.label as Label).modulate.a = 1.0
+			(r.box as Control).modulate.a = 1.0
 			_dying.append(r)
 
 
@@ -98,19 +106,31 @@ func lose(key: String) -> void:
 
 func clear_now() -> void:
 	for r in _rows.values():
-		(r.label as Label).queue_free()
+		(r.box as Control).queue_free()
 	for r in _dying:
-		(r.label as Label).queue_free()
+		(r.box as Control).queue_free()
 	_rows.clear()
 	_dying.clear()
 
 
-func _add_row(key: String, text: String, timer: float) -> void:
+## Linha = [ícone do item] > TEXTO. O ícone pisca e some junto com o texto.
+func _add_row(key: String, text: String, timer: float, item := 0) -> void:
+	var box := HBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_theme_constant_override("separation", 6)
+	_list.add_child(box)
+	var icon := ItemIcon.new()
+	icon.px = ICON_PX
+	icon.item = item
+	icon.visible = item > 0
+	box.add_child(icon)
 	var l := MenuStyle.label(text, FONT_SIZE, MenuStyle.AMBER, 3)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	l.visible_characters = 0
-	_list.add_child(l)
-	_rows[key] = {label = l, text = text, timer = timer, shown = 0.0, deleting = false, lost = 0.0}
+	box.add_child(l)
+	_rows[key] = {box = box, icon = icon, label = l, text = text, timer = timer, shown = 0.0,
+		deleting = false, lost = 0.0}
 
 
 func _process(dt: float) -> void:
@@ -124,21 +144,21 @@ func _process(dt: float) -> void:
 			r.shown = minf(r.shown + TYPE_CPS * dt, n)
 		l.visible_characters = int(r.shown)
 		if r.timer >= 0.0 and r.timer <= WARN_AT and r.shown >= n:
-			l.modulate.a = 1.0 if fmod(_clock, BLINK) < BLINK * 0.5 else 0.15
+			(r.box as Control).modulate.a = 1.0 if fmod(_clock, BLINK) < BLINK * 0.5 else 0.15
 		else:
-			l.modulate.a = 1.0
+			(r.box as Control).modulate.a = 1.0
 	for i in range(_dying.size() - 1, -1, -1):
 		var r: Dictionary = _dying[i]
 		var l: Label = r.label
 		if r.lost > 0.0:
 			# consumido: pisca rápido em vermelho antes de começar a apagar
 			r.lost -= dt
-			l.modulate.a = 1.0 if fmod(_clock, 0.2) < 0.1 else 0.25
+			(r.box as Control).modulate.a = 1.0 if fmod(_clock, 0.2) < 0.1 else 0.25
 			continue
-		l.modulate.a = 1.0
+		(r.box as Control).modulate.a = 1.0
 		r.shown -= DELETE_CPS * dt
 		if r.shown <= 0.0:
-			l.queue_free()
+			(r.box as Control).queue_free()
 			_dying.remove_at(i)
 		else:
 			l.visible_characters = int(ceil(r.shown))
