@@ -3,11 +3,23 @@ extends RefCounted
 ## Use com: const G = preload("res://scripts/g.gd")
 
 const TILE := 32          # tamanho do sprite/tile em pixels
-const W := 17             # largura da arena em tiles (inclui bordas)
-const H := 13             # altura da arena em tiles (inclui bordas)
+const W := 17             # largura da arena padrão em tiles (inclui bordas)
+const H := 13             # altura da arena padrão em tiles (inclui bordas)
+# o mapa de cada rodada se ajusta à quantidade de jogadores (bots contam): até N jogadores -> [largura, altura]
+# (sempre ímpar: pilares nas casas pares)
+const MAP_SIZES := [[2, 13, 11], [4, 17, 13], [6, 19, 15], [8, 21, 17]]
 const MAX_PLAYERS := 8
 const MAX_ROOMS := 8        # salas abertas ao mesmo tempo no servidor
 const DEFAULT_PORT := 9080
+# versão do protocolo de rede: AUMENTE sempre que mudar RPCs ou o formato do snapshot.
+# Cliente com versão diferente do servidor (aba aberta antes de atualizar) é recusado,
+# em vez de entrar na sala e decodificar o snapshot errado.
+const PROTOCOL := 4
+
+
+## Versão do jogo: application/config/version no project.godot (aparece na inicialização).
+static func version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version", "1.0.0"))
 
 # ---------------------------------------------------------------- tiles
 const T_EMPTY := 0
@@ -54,8 +66,8 @@ const ITEM_DESCS := ["",
 	"Explosão atravessa blocos destrutíveis",
 	"Aperte BOMBA em cima de uma bomba: solta todas em linha",
 	"Sua primeira bomba tem alcance máximo",
-	"Atravessa blocos destrutíveis",
-	"Passa por cima de bombas",
+	"Atravessa blocos destrutíveis por 10 segundos",
+	"Passa por cima de bombas por 15 segundos",
 	"Invencível por 10 segundos",
 	"Aguenta uma explosão",
 	"Doença aleatória! Passa para quem encostar em você"]
@@ -65,7 +77,7 @@ const ITEM_COLORS := [Color(0, 0, 0, 0),
 	Color(0.90, 0.80, 0.20), Color(0.85, 0.10, 0.45), Color(0.45, 0.35, 0.25), Color(0.45, 0.45, 0.55),
 	Color(0.20, 0.75, 0.45), Color(1.00, 0.40, 0.55), Color(0.10, 0.10, 0.10)]
 # chance relativa de cada item aparecer embaixo de um bloco
-const ITEM_WEIGHTS := [0, 14, 14, 2, 10, 5, 4, 3, 3, 3, 3, 2, 3, 2, 3, 5]
+const ITEM_WEIGHTS := [0, 14, 14, 2, 10, 5, 4, 3, 3, 3, 3, 1, 1, 2, 3, 5]
 
 # ---------------------------------------------------------------- doenças (caveira)
 const D_NONE := 0
@@ -100,32 +112,66 @@ const PUNCH_DIST := 3
 const PUNCH_TIME_PER_TILE := 0.12
 const DISEASE_TIME := 15.0
 const VEST_TIME := 10.0
+const WALL_PASS_TIME := 10.0    # atravessa paredes dura pouco: é o item mais forte
+const BOMB_PASS_TIME := 15.0
 const HEART_INVULN := 2.0
 const SOFT_DENSITY := 0.72      # chance de um tile livre ter bloco destrutível
 const ITEM_CHANCE := 0.40       # chance de um bloco esconder um item
 const SUDDEN_DEATH_AT := 60.0   # segundos restantes quando começa a morte súbita
 const SUDDEN_STEP := 0.3        # intervalo entre blocos caindo
-const CORNER_ASSIST := 0.12     # quanto desalinhado ainda "escorrega" para o corredor
+const CORNER_ASSIST := 0.02     # quanto desalinhado ainda "escorrega" para o corredor
 const ROUND_END_DELAY := 2.0    # espera para detectar mortes simultâneas (empate)
+const COUNTDOWN := 3.0          # 3-2-1 no começo de cada rodada (ninguém se move)
 
 const PLAYER_COLORS := [Color(0.95, 0.95, 0.95), Color(0.92, 0.22, 0.22), Color(0.25, 0.45, 1.0),
 	Color(0.20, 0.85, 0.30), Color(1.0, 0.85, 0.15), Color(1.0, 0.45, 0.80), Color(0.25, 0.92, 0.95),
 	Color(0.62, 0.38, 0.95)]
 const PLAYER_COLOR_NAMES := ["Branco", "Vermelho", "Azul", "Verde", "Amarelo", "Rosa", "Ciano", "Roxo"]
+# paleta para daltonismo (Okabe-Ito): cores que continuam distintas com deuteranopia/protanopia
+const PLAYER_COLORS_CB := [Color(0.95, 0.95, 0.95), Color(0.90, 0.62, 0.0), Color(0.34, 0.71, 0.91),
+	Color(0.0, 0.62, 0.45), Color(0.94, 0.89, 0.26), Color(0.0, 0.45, 0.70), Color(0.84, 0.37, 0.0),
+	Color(0.80, 0.47, 0.65)]
+const PLAYER_COLOR_NAMES_CB := ["Branco", "Laranja", "Celeste", "Verde", "Amarelo", "Azul", "Vermelhão", "Lilás"]
 
-# 4 cantos primeiro, depois o meio de cada lado
-const SPAWNS := [Vector2i(1, 1), Vector2i(15, 11), Vector2i(15, 1), Vector2i(1, 11),
-	Vector2i(8, 1), Vector2i(8, 11), Vector2i(1, 6), Vector2i(15, 6)]
+# acessibilidade (só no cliente; configurações): paleta para daltonismo
+static var colorblind := false
+
+
+static func player_color(i: int) -> Color:
+	var pal: Array = PLAYER_COLORS_CB if colorblind else PLAYER_COLORS
+	return pal[posmod(i, pal.size())]
+
+
+static func player_color_name(i: int) -> String:
+	var names: Array = PLAYER_COLOR_NAMES_CB if colorblind else PLAYER_COLOR_NAMES
+	return names[posmod(i, names.size())]
 
 const DIRS := [Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(1, 0)]
 
 
-static func idx(c: Vector2i) -> int:
-	return c.y * W + c.x
+## Tamanho do mapa para essa quantidade de jogadores.
+static func map_size(players: int) -> Vector2i:
+	for e in MAP_SIZES:
+		if players <= int(e[0]):
+			return Vector2i(e[1], e[2])
+	var last: Array = MAP_SIZES[MAP_SIZES.size() - 1]
+	return Vector2i(last[1], last[2])
 
 
-static func in_bounds(c: Vector2i) -> bool:
-	return c.x >= 0 and c.y >= 0 and c.x < W and c.y < H
+## Pontos de nascimento num mapa w x h: 4 cantos primeiro, depois o meio de cada lado.
+static func spawns(w: int, h: int) -> Array:
+	var r := w - 2
+	var b := h - 2
+	return [Vector2i(1, 1), Vector2i(r, b), Vector2i(r, 1), Vector2i(1, b),
+		Vector2i(w / 2, 1), Vector2i(w / 2, b), Vector2i(1, h / 2), Vector2i(r, h / 2)]
+
+
+static func idx(c: Vector2i, w := W) -> int:
+	return c.y * w + c.x
+
+
+static func in_bounds(c: Vector2i, w := W, h := H) -> bool:
+	return c.x >= 0 and c.y >= 0 and c.x < w and c.y < h
 
 
 static func cell_of(p: Vector2) -> Vector2i:
@@ -136,19 +182,19 @@ static func center_of(c: Vector2i) -> Vector2:
 	return Vector2(c) + Vector2(0.5, 0.5)
 
 
-static func is_pillar(c: Vector2i) -> bool:
-	if c.x == 0 or c.y == 0 or c.x == W - 1 or c.y == H - 1:
+static func is_pillar(c: Vector2i, w := W, h := H) -> bool:
+	if c.x == 0 or c.y == 0 or c.x == w - 1 or c.y == h - 1:
 		return true
 	return c.x % 2 == 0 and c.y % 2 == 0
 
 
 ## Ordem em que os blocos caem na morte súbita: espiral de fora para dentro.
-static func spiral_cells() -> Array:
+static func spiral_cells(w := W, h := H) -> Array:
 	var res: Array = []
 	var left := 1
 	var top := 1
-	var right := W - 2
-	var bottom := H - 2
+	var right := w - 2
+	var bottom := h - 2
 	while left <= right and top <= bottom:
 		for x in range(left, right + 1):
 			res.append(Vector2i(x, top))

@@ -13,6 +13,8 @@ const INTERP_DELAY := 0.1
 const SNAP_JUMP := 1.5    # salto maior que isso (em casas) não é interpolado: teletransporta
 
 var has_data := false
+var mw := G.W       # tamanho do mapa da rodada (vem no snapshot; muda com a quantidade de jogadores)
+var mh := G.H
 var tiles := PackedByteArray()
 var flames := PackedByteArray()
 var items := PackedByteArray()
@@ -111,6 +113,8 @@ func push_snapshot(ms: int, s: Array) -> void:
 func _apply(entry: Array) -> void:
 	_cur_ts = entry[0]
 	var s: Array = entry[1]
+	mw = int(s[7])
+	mh = int(s[8])
 	tiles = s[1]
 	flames = s[2]
 	items = s[3]
@@ -250,18 +254,18 @@ func _process(dt: float) -> void:
 
 
 func _is_edge(x: int, y: int) -> bool:
-	return x == 0 or y == 0 or x == G.W - 1 or y == G.H - 1
+	return x == 0 or y == 0 or x == mw - 1 or y == mh - 1
 
 
 ## Borda do escritório: parede alta em cima (com decorações), parede fina nos lados e embaixo.
 ## As partes transparentes dos sprites deixam ver o fundo, fora da sala.
 func _draw_wall(ci: CanvasItem, x: int, y: int, r: Rect2) -> void:
-	if y == 0 or y == G.H - 1:
-		var tex := Sprites.tex("officeWall/" + (WALL_DECOR.get(x, "wall_plain") if y == 0 else "wall_bottom"))
+	if y == 0 or y == mh - 1:
+		var tex := Sprites.tex("officeWall/" + (WALL_DECOR.get(x - (mw - G.W) / 2, "wall_plain") if y == 0 else "wall_bottom"))
 		# nos cantos só o pedaço que encontra a parede lateral (que tem 7 px de espessura)
 		if x == 0:
 			ci.draw_texture_rect_region(tex, Rect2(r.position + Vector2(25, 0), Vector2(7, 32)), Rect2(25, 0, 7, 32))
-		elif x == G.W - 1:
+		elif x == mw - 1:
 			ci.draw_texture_rect_region(tex, Rect2(r.position, Vector2(7, 32)), Rect2(0, 0, 7, 32))
 		else:
 			ci.draw_texture_rect(tex, r, false)
@@ -274,7 +278,7 @@ func _draw_wall(ci: CanvasItem, x: int, y: int, r: Rect2) -> void:
 ## Parte fixa da arena (chão, pilares, paredes, blocos caídos), desenhada pela ArenaLayer
 ## só quando o mapa muda — antes eram ~220 sprites redesenhados a cada quadro.
 func _draw_static(ci: CanvasItem) -> void:
-	if not has_data or tiles.size() != G.W * G.H:
+	if not has_data or tiles.size() != mw * mh:
 		return
 	var T := float(G.TILE)
 	var floor_a := Sprites.tex("floor")
@@ -282,10 +286,10 @@ func _draw_static(ci: CanvasItem) -> void:
 	var hard := Sprites.tex("hard")
 	var fallen := Sprites.tex("fallen")
 	var use_wall := Sprites.is_custom("officeWall/wall_plain")
-	for y in G.H:
-		for x in G.W:
+	for y in mh:
+		for x in mw:
 			var r := Rect2(x * T, y * T, T, T)
-			var tt: int = tiles[y * G.W + x]
+			var tt: int = tiles[y * mw + x]
 			if tt == G.T_HARD and use_wall and _is_edge(x, y):
 				_draw_wall(ci, x, y, r)
 			elif tt == G.T_HARD:
@@ -314,9 +318,9 @@ func _draw() -> void:
 	var flame := Sprites.tex("flame")
 
 	# ---- arena: só o que muda (mesas animadas, blocos queimando, itens); o resto está na ArenaLayer
-	for y in G.H:
-		for x in G.W:
-			var k := y * G.W + x
+	for y in mh:
+		for x in mw:
+			var k := y * mw + x
 			var tt: int = tiles[k]
 			var r := Rect2(x * T, y * T, T, T)
 			if tt == G.T_SOFT or tt == G.T_BURNING:
@@ -343,7 +347,14 @@ func _draw() -> void:
 		var z: float = e[3]
 		var kind: int = e[4]
 		var frac: float = e[5]
-		var pulse := 1.0 + 0.07 * sin(t * (8.0 + 22.0 * (1.0 - frac)))
+		# pavio: a bomba pulsa cada vez mais rápido e mais forte (3 Hz -> 14 Hz) e fica
+		# vermelha no final (ajuda a medir a fuga)
+		var is_remote_bomb := (kind & 1) != 0
+		var lit := clampf(1.0 - frac, 0.0, 1.0)
+		var el := lit * G.FUSE
+		var phase := TAU * (3.0 * el + 0.5 * (14.0 - 3.0) / G.FUSE * el * el)
+		var amp := 0.04 if is_remote_bomb else lerpf(0.05, 0.16, lit)
+		var pulse := 1.0 + amp * sin(phase if not is_remote_bomb else t * 6.0)
 		var sz := T * pulse
 		var c := pos * T - Vector2(0, z * T)
 		if z > 0.01:
@@ -365,6 +376,8 @@ func _draw() -> void:
 		elif not bomb_anim.is_empty():
 			# pavio aceso; cada bomba começa num quadro diferente
 			bt = bomb_anim[int(t * BOMB_FPS + id) % bomb_anim.size()]
+		if not is_remote_bomb and frac < 0.4:
+			tint = tint.lerp(Color(1.0, 0.25, 0.2), (0.5 + 0.5 * sin(phase)) * 0.6)
 		draw_texture_rect(bt, Rect2(c - Vector2(sz, sz) * 0.5, Vector2(sz, sz)), false, tint)
 		if not bomb_custom and not remote:
 			if (kind & 1) != 0:
@@ -376,8 +389,8 @@ func _draw() -> void:
 	var fa := 0.85 + 0.15 * sin(t * 30.0)
 	for k in flames.size():
 		if flames[k] != 0:
-			var x := k % G.W
-			var y := k / G.W
+			var x := k % mw
+			var y := k / mw
 			draw_texture_rect(flame, Rect2(x * T, y * T, T, T), false, Color(1, 1, 1, fa))
 
 	# ---- jogadores
@@ -387,6 +400,7 @@ func _draw() -> void:
 	var sorted := players.duplicate()
 	# mortos primeiro (ficam por baixo), depois os vivos de cima para baixo
 	sorted.sort_custom(func(a, b): return (not a[3]) if a[3] != b[3] else a[2] < b[2])
+	var tags: Array = []   # [id, posição do nome, cor] dos vivos
 	for e in sorted:
 		var id: int = e[0]
 		var frame := _player_frame(e)
@@ -396,7 +410,7 @@ func _draw() -> void:
 		var center := pos * T
 		var r := Rect2(center - Vector2(T, T) * 0.5, Vector2(T, T))
 		var bits: int = e[6]
-		var col: Color = G.PLAYER_COLORS[int(colors.get(id, 0)) % G.PLAYER_COLORS.size()]
+		var col: Color = G.player_color(int(colors.get(id, 0)))
 		if not e[3]:
 			# corpo fica no chão, desbotando depois da animação de morte
 			var since := t - float(death_t.get(id, -100.0))
@@ -422,11 +436,35 @@ func _draw() -> void:
 			draw_rect(r.grow(-1.0), Color(0.3, 1.0, 0.5, 0.9), false, 2.0)
 		if (bits & 1024) != 0:
 			draw_rect(Rect2(r.position + Vector2(T - 9, 1), Vector2(7, 6)), Color(1.0, 0.35, 0.5))
+		tags.append([id, Vector2(center.x, r.position.y - 3), col])
+
+	# ---- nomes: desenhados depois de todos os corpos e empilhados quando dois jogadores
+	# estão na mesma casa (senão um nome cobre o outro e parece que alguém sumiu)
+	var placed: Array = []
+	var my_tag = null
+	for tg in tags:
+		var p: Vector2 = tg[1]
+		var moved := true
+		while moved:
+			moved = false
+			for q in placed:
+				if absf(p.x - q.x) < 46.0 and absf(p.y - q.y) < 11.0:
+					p.y = q.y - 11.0
+					moved = true
+		placed.append(p)
+		var id: int = tg[0]
 		var nm: String = names.get(id, "?")
-		var npos := Vector2(center.x - 50, r.position.y - 3)
 		var ncol := Color(1, 0.92, 0.3) if id == my_id else Color.WHITE
+		var tw := font.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+		# quadradinho da cor do jogador antes do nome: identifica mesmo com os corpos sobrepostos
+		var sq := Rect2(Vector2(p.x - tw * 0.5 - 9, p.y - 7), Vector2(6, 6))
+		draw_rect(sq.grow(1.0), Color(0, 0, 0, 0.85))
+		draw_rect(sq, Color(tg[2], 1.0))
+		var npos := Vector2(p.x - 50, p.y)
 		draw_string_outline(font, npos, nm, HORIZONTAL_ALIGNMENT_CENTER, 100, 10, 3, Color(0, 0, 0, 0.85))
 		draw_string(font, npos, nm, HORIZONTAL_ALIGNMENT_CENTER, 100, 10, ncol)
 		if id == my_id:
-			var tip := Vector2(center.x, r.position.y - 14)
-			draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(-5, -6), tip + Vector2(5, -6)]), ncol)
+			my_tag = [p, ncol]
+	if my_tag != null:
+		var tip: Vector2 = my_tag[0] + Vector2(0, -11)
+		draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(-5, -6), tip + Vector2(5, -6)]), my_tag[1])

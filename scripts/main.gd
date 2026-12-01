@@ -25,8 +25,17 @@ const FullscreenButton = preload("res://scripts/fullscreen_button.gd")
 const Music = preload("res://scripts/music.gd")
 const SettingsMenu = preload("res://scripts/settings_menu.gd")
 const ItemIcon = preload("res://scripts/item_icon.gd")
+const ItemToggle = preload("res://scripts/item_toggle.gd")
+const HudItemList = preload("res://scripts/item_list.gd")
 const WinnerDisplay = preload("res://scripts/winner_display.gd")
+const ResultsPanel = preload("res://scripts/results_panel.gd")
+const PlayerChip = preload("res://scripts/player_chip.gd")
 const WINNER_MSG_MAX := 20
+const LOBBY_ROW_H := 30
+const BOT_LEVELS := ["FÁCIL", "NORMAL", "DIFÍCIL"]
+const BOT_LEVEL_COLORS := [Color(0.35, 0.95, 0.45), Color(1.0, 0.72, 0.2), Color(1.0, 0.3, 0.25)]
+const LOBBY_ROW_GAP := 4
+const ROUND_INPUT_GRACE_MS := 200   # respiro extra depois do 3-2-1 (Enter do chat etc.)
 const SETTINGS_PATH := "user://settings.cfg"
 const ABILITY_NAMES := ["Chute", "Luva", "Remoto", "Perfurante", "Linha", "Super Bomba",
 	"Atravessa paredes", "Atravessa bombas"]
@@ -36,6 +45,7 @@ var args := {}
 # ------------------------------------------------------------- estado do servidor
 var rooms := {}            # código -> Room (scripts/room.gd)
 var peer_room := {}        # id do jogador -> código da sala em que está
+var peer_ok := {}          # ids que confirmaram a mesma versão do protocolo (G.PROTOCOL)
 var share_url := ""
 var share_fixed := false
 
@@ -46,14 +56,21 @@ var cl_players: Array = []
 var cl_leader := 0
 var cl_state := "lobby"
 var cl_cfg_wins := 3
+var _round_start_ms := 0    # quando a rodada atual libera (fim do 3-2-1), para o respiro de input
+var _countdown_token := 0
+var results: Control        # tela de resultado da partida (scripts/results_panel.gd)
+var cl_votes: Array = []
+var _was_connected := false  # para não mostrar "conexão caiu" sem ter conectado
+var cl_blocked_items := 0     # itens bloqueados pelo líder (bits 1 << item)
 var cl_cfg_time := 180
 var cl_roster: Array = []
 var cl_wins := {}
 var dir_stack: Array = []
 var last_dir := Vector2i.ZERO
+var last_dir2 := Vector2i.ZERO
 var auto_started := false
 var _snap_count := 0
-var cl_map: Array = [PackedByteArray(), PackedByteArray()]   # último mapa recebido [blocos, itens]
+var cl_map: Array = [PackedByteArray(), PackedByteArray(), 0, 0]   # último mapa recebido [blocos, itens, largura, altura]
 var ping_ms := 0
 var _stat_secs := 0      # --net-stats
 var _stat_snaps := 0
@@ -84,6 +101,7 @@ var host_box: Control
 var status_label: Label
 var rooms_list: VBoxContainer
 var rooms_status: Label
+var room_name_error: Label
 var rooms_count: Label
 var room_name_edit: LineEdit
 var room_pass_edit: LineEdit
@@ -99,14 +117,22 @@ var leader_box: VBoxContainer
 var copy_btn: Button
 var close_dialog: ConfirmationDialog
 var wins_value: Label
+var item_rows: Array = []     # [ícone, texto] de cada item da legenda do lobby
+var items_scroll: ScrollContainer
+var item_locks: Array = []    # chave ATIVO/DESATIVADO de cada item da legenda
 var time_value: Label
 var wait_label: Label
 var start_btn: Button
 var hud_time: Label
 var hud_chips: HBoxContainer
 var hud_stats: Label
+var hud_items: HudItemList
+var hud_items_layer: CanvasLayer
 var hud_ping: Label
+var hud_joined: PanelContainer   # canto esquerdo: quem entrou na sala e joga na próxima rodada
+var hud_joined_list: VBoxContainer
 var hud_abort: Button
+var abort_dialog: ConfirmationDialog
 var overlay: CenterContainer
 var overlay_label: Label
 var winner_disp: Control
@@ -121,6 +147,11 @@ var settings: Control
 var gear_btn: Button
 var music_vol := 0.8
 var sfx_vol := 0.8
+var crt := 1.0               # configurações > vídeo: intensidade do efeito de câmera
+var interference := true     # configurações > vídeo: glitch/chuvisco
+var colorblind := false      # configurações > acessibilidade
+var keys := SettingsMenu.default_keys()   # configurações > controles: ação -> [tecla, tecla]
+var help_label: Label
 var show_fs := false        # celular com tela cheia disponível (Android)
 var chips := {}
 var chip_ids: Array = []
@@ -427,25 +458,56 @@ func _detect_share_url() -> String:
 
 func _on_peer_disconnected(id: int) -> void:
 	if Net.is_server:
+		peer_ok.erase(id)
 		_server_leave(id)
+
+
+## Só entra em sala quem confirmou a mesma versão do protocolo (rpc_list_rooms).
+func _version_ok(id: int) -> bool:
+	if peer_ok.has(id):
+		return true
+	_send_to(id, &"rpc_outdated", [])
+	return false
 
 
 # =================================================================== RPC: cliente -> servidor
 @rpc("any_peer", "reliable")
-func rpc_list_rooms() -> void:
-	if Net.is_server:
-		_push_rooms(_sender())
+func rpc_list_rooms(version: int) -> void:
+	if not Net.is_server:
+		return
+	var id := _sender()
+	if version != G.PROTOCOL:
+		peer_ok.erase(id)
+		print("[servidor] cliente %d com versão %d (servidor %d): recusado" % [id, version, G.PROTOCOL])
+		_send_to(id, &"rpc_outdated", [])
+		return
+	peer_ok[id] = true
+	_push_rooms(id)
+
+
+## Cliente com outra versão do jogo (ex.: aba aberta antes do servidor ser atualizado).
+@rpc("authority", "reliable")
+func rpc_outdated() -> void:
+	if Net.is_dedicated or view == null:
+		return
+	_was_connected = false
+	Net.leave()
+	_reset_room_state()
+	_leaving = false
+	my_id = 0
+	_show("menu")
+	status_label.text = "O jogo foi atualizado e esta página está com a versão antiga.\nRecarregue a página (Ctrl+F5) para jogar."
 
 
 @rpc("any_peer", "reliable")
 func rpc_create_room(rname: String, pw: String, pname: String) -> void:
-	if Net.is_server:
+	if Net.is_server and _version_ok(_sender()):
 		_server_create_room(_sender(), rname, pw, pname)
 
 
 @rpc("any_peer", "reliable")
 func rpc_join_room(code: String, pw: String, pname: String) -> void:
-	if Net.is_server:
+	if Net.is_server and _version_ok(_sender()):
 		_server_join_room(_sender(), code, pw, pname)
 
 
@@ -462,6 +524,34 @@ func rpc_cfg(w: int, t: int) -> void:
 	var r: Node = _room_of(_sender()) if Net.is_server else null
 	if r != null:
 		r.cfg(_sender(), w, t)
+
+
+@rpc("any_peer", "reliable")
+func rpc_toggle_item(item: int) -> void:
+	var r: Node = _room_of(_sender()) if Net.is_server else null
+	if r != null:
+		r.toggle_item(_sender(), item)
+
+
+@rpc("any_peer", "reliable")
+func rpc_bot_difficulty(bot_id: int) -> void:
+	var r: Node = _room_of(_sender()) if Net.is_server else null
+	if r != null:
+		r.bot_difficulty(_sender(), bot_id)
+
+
+@rpc("any_peer", "reliable")
+func rpc_rematch() -> void:
+	var r: Node = _room_of(_sender()) if Net.is_server else null
+	if r != null:
+		r.vote_rematch(_sender())
+
+
+@rpc("any_peer", "reliable")
+func rpc_results_lobby() -> void:
+	var r: Node = _room_of(_sender()) if Net.is_server else null
+	if r != null:
+		r.results_to_lobby(_sender())
 
 
 @rpc("any_peer", "reliable")
@@ -502,10 +592,11 @@ func rpc_abort() -> void:
 
 
 @rpc("any_peer", "reliable")
-func rpc_input(x: int, y: int) -> void:
+func rpc_input(x: int, y: int, x2: int, y2: int) -> void:
 	var r: Node = _room_of(_sender()) if Net.is_server else null
 	if r != null:
-		r.input(_sender(), Vector2i(clampi(x, -1, 1), clampi(y, -1, 1)))
+		r.input(_sender(), Vector2i(clampi(x, -1, 1), clampi(y, -1, 1)),
+			Vector2i(clampi(x2, -1, 1), clampi(y2, -1, 1)))
 
 
 @rpc("any_peer", "reliable")
@@ -525,7 +616,7 @@ func rpc_action() -> void:
 # =================================================================== RPC: servidor -> clientes
 @rpc("authority", "reliable")
 func rpc_lobby(list: Array, leader: int, st: String, w: int, t: int, share: String, share_fixed: bool,
-		room_name: String, code: String) -> void:
+		room_name: String, code: String, blocked: int) -> void:
 	if Net.is_dedicated or view == null or _leaving:
 		return
 	cl_room_name = room_name
@@ -537,14 +628,16 @@ func rpc_lobby(list: Array, leader: int, st: String, w: int, t: int, share: Stri
 	cl_leader = leader
 	cl_cfg_wins = w
 	cl_cfg_time = t
+	cl_blocked_items = blocked
 	cl_state = st
 	view.set_roster(list)
 	if st == "lobby":
 		_show("lobby")
 	elif screen != "game":
 		_show("game")
-		_show_overlay("Partida em andamento.\nVocê entra na próxima!", 3.0)
+		_show_overlay("Partida em andamento.\nVocê entra na próxima rodada!", 3.0)
 	_refresh_lobby()
+	_refresh_joined()
 	if args.has("autostart") and not auto_started and leader == my_id and st == "lobby" \
 			and list.size() >= int(args.get("autostart-min", "1")):
 		auto_started = true
@@ -615,25 +708,28 @@ func rpc_left_room(msg: String) -> void:
 
 
 @rpc("authority", "reliable")
-func rpc_round_start(n: int, ids: Array, w: Dictionary) -> void:
+func rpc_round_start(n: int, ids: Array, w: Dictionary, countdown: float) -> void:
 	if Net.is_dedicated or view == null or _leaving:
 		return
 	cl_roster = ids
 	cl_wins = w
 	cl_state = "round"
-	cl_map = [PackedByteArray(), PackedByteArray()]
+	results.visible = false
+	_round_start_ms = Time.get_ticks_msec() + int(countdown * 1000.0)
+	cl_map = [PackedByteArray(), PackedByteArray(), 0, 0]
 	view.reset()
 	view.my_id = my_id
 	dir_stack.clear()
 	last_dir = Vector2i.ZERO
+	last_dir2 = Vector2i.ZERO
 	_show("game")
 	get_viewport().gui_release_focus()
 	_rebuild_chips(ids)
 	var txt := "RODADA %d" % n
 	if my_id in ids:
 		var c := _color_of(my_id)
-		txt += "\nVocê é o bloco %s" % G.PLAYER_COLOR_NAMES[c]
-	_show_overlay(txt, 2.0)
+		txt += "\nVocê é o bloco %s" % G.player_color_name(c)
+	_run_countdown(txt, countdown)
 	cctv.round_cut(n)
 	if args.has("autojoin"):
 		print("[cliente] rodada %d começou" % n)
@@ -701,6 +797,10 @@ func rpc_event(kind: String, data: Array) -> void:
 		"death":
 			if data[0] == my_id:
 				_show_overlay("Você foi eliminado!", 1.5)
+		"heart":
+			if data[0] == my_id:
+				hud_items.lose("heart")
+				_show_overlay("CORAÇÃO USADO!\nVocê sobreviveu à explosão", 1.2)
 
 
 @rpc("authority", "reliable")
@@ -708,6 +808,8 @@ func rpc_round_end(winner: int, w: Dictionary) -> void:
 	if Net.is_dedicated or view == null:
 		return
 	cl_wins = w
+	cl_state = "round_end"
+	dir_stack.clear()
 	view.winner = winner
 	var title := "EMPATE!" if winner == 0 else "%s venceu a rodada!" % _name_of(winner)
 	_show_winner_overlay(winner, title, w)
@@ -725,17 +827,45 @@ func rpc_winner_text(winner: int, text: String) -> void:
 		return
 	if winner_disp.visible and cl_winner == winner:
 		winner_disp.message = text
+	if results.visible and cl_winner == winner:
+		results.set_message(text)
 	if args.has("autojoin"):
 		print("[cliente] mensagem do vencedor recebida: %s" % text)
 
 
+## 3-2-1 antes de liberar o movimento (o servidor só começa a simular depois dele).
+func _run_countdown(header: String, secs: float) -> void:
+	_countdown_token += 1
+	var tok := _countdown_token
+	for i in range(ceili(secs), 0, -1):
+		_show_overlay("%s\n\n%d" % [header, i], 0.0)
+		await get_tree().create_timer(1.0).timeout
+		if tok != _countdown_token or screen != "game":
+			return
+	_show_overlay("VAI!", 0.6)
+
+
 @rpc("authority", "reliable")
-func rpc_match_end(winner: int, w: Dictionary) -> void:
+func rpc_match_end(winner: int, w: Dictionary, stats: Array, secs: float) -> void:
 	if Net.is_dedicated or view == null:
 		return
 	cl_wins = w
+	cl_state = "match_end"
+	_refresh_joined()
 	view.winner = winner
-	_show_winner_overlay(winner, "%s É O CAMPEÃO!" % _name_of(winner).to_upper(), w)
+	overlay.visible = false
+	var names := {}
+	var colors := {}
+	for r in stats:
+		names[r[0]] = _name_of(r[0])
+		colors[r[0]] = _color_of(r[0])
+	var title := "%s É O CAMPEÃO!" % _name_of(winner).to_upper() if winner != 0 else "FIM DE PARTIDA"
+	cl_winner = winner
+	var can_write := winner == my_id and not _is_bot(winner)
+	dir_stack.clear()
+	results.show_results(title, stats, names, colors, my_id, my_id == cl_leader, can_write, secs)
+	touch.visible = false
+	cl_votes = []
 	if args.has("autojoin"):
 		print("[cliente] campeão: %s" % _name_of(winner))
 		if args.has("autoquit"):
@@ -757,10 +887,11 @@ func _connect_to(url: String) -> void:
 
 
 func _on_connected() -> void:
+	_was_connected = true
 	my_id = multiplayer.get_unique_id()
 	status_label.text = "Conectado!"
 	_rooms_first = true
-	_to_server(&"rpc_list_rooms")
+	_to_server(&"rpc_list_rooms", [G.PROTOCOL])
 	await get_tree().create_timer(5.0).timeout
 	if screen == "menu" and multiplayer.multiplayer_peer is WebSocketMultiplayerPeer:
 		status_label.text = "O servidor não respondeu. Sua versão do jogo pode estar desatualizada:\nrecarregue a página (Ctrl+F5) e tente de novo."
@@ -781,7 +912,9 @@ func _on_server_disconnected() -> void:
 	_reset_room_state()
 	_leaving = false
 	_show("menu")
-	status_label.text = "A conexão com o servidor caiu."
+	# só avisa se estava mesmo conectado (não na tela de login antes de tentar)
+	status_label.text = "A conexão com o servidor caiu. Clique em ENTRAR para reconectar." if _was_connected else ""
+	_was_connected = false
 	if args.has("autoquit"):
 		get_tree().quit(1)
 
@@ -800,7 +933,7 @@ func _on_host_pressed() -> void:
 	if _start_server(G.DEFAULT_PORT, false, null):
 		my_id = 1
 		_rooms_first = true
-		_to_server(&"rpc_list_rooms")
+		_to_server(&"rpc_list_rooms", [G.PROTOCOL])
 
 
 func _on_dedicated_pressed() -> void:
@@ -821,6 +954,7 @@ func _on_leave_room_pressed() -> void:
 func _reset_room_state() -> void:
 	cl_players = []
 	cl_roster = []
+	chip_ids = []
 	cl_leader = 0
 	cl_room_name = ""
 	cl_room_code = ""
@@ -832,6 +966,7 @@ func _reset_room_state() -> void:
 
 ## "VOLTAR" na lista de salas: desconecta e volta ao menu.
 func _on_back_pressed() -> void:
+	_was_connected = false
 	Net.leave()
 	for c in rooms:
 		rooms[c].queue_free()
@@ -854,15 +989,23 @@ func _physics_process(_delta: float) -> void:
 
 func _send_input() -> void:
 	var d := Vector2i.ZERO
+	var d2 := Vector2i.ZERO
 	if not dir_stack.is_empty():
 		d = dir_stack.back()
+		# outra direção ainda segurada, de outro eixo: o servidor usa quando d está bloqueada
+		for i in range(dir_stack.size() - 2, -1, -1):
+			var o: Vector2i = dir_stack[i]
+			if o.x != 0 and d.x == 0 or o.y != 0 and d.y == 0:
+				d2 = o
+				break
 	if d == Vector2i.ZERO and touch.visible:
 		d = touch.dir
 	if d == Vector2i.ZERO:
 		d = _joy_dir()
-	if d != last_dir:
+	if d != last_dir or d2 != last_dir2:
 		last_dir = d
-		_to_server(&"rpc_input", [d.x, d.y])
+		last_dir2 = d2
+		_to_server(&"rpc_input", [d.x, d.y, d2.x, d2.y])
 
 
 func _joy_dir() -> Vector2i:
@@ -884,16 +1027,18 @@ func _joy_dir() -> Vector2i:
 	return Vector2i(0, int(signf(v.y)))
 
 
+## Direção da tecla, conforme o mapeamento das configurações.
 func _key_dir(k: int) -> Vector2i:
-	match k:
-		KEY_W, KEY_UP:
-			return Vector2i(0, -1)
-		KEY_S, KEY_DOWN:
-			return Vector2i(0, 1)
-		KEY_A, KEY_LEFT:
-			return Vector2i(-1, 0)
-		KEY_D, KEY_RIGHT:
-			return Vector2i(1, 0)
+	if k == 0:
+		return Vector2i.ZERO
+	if k in keys.up:
+		return Vector2i(0, -1)
+	if k in keys.down:
+		return Vector2i(0, 1)
+	if k in keys.left:
+		return Vector2i(-1, 0)
+	if k in keys.right:
+		return Vector2i(1, 0)
 	return Vector2i.ZERO
 
 
@@ -905,6 +1050,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if screen != "game":
 		return
+	# digitando no chat do vencedor: nada do teclado vai para o jogo
+	if get_viewport().gui_get_focus_owner() is LineEdit:
+		return
 	if event is InputEventKey and not event.echo:
 		var k: int = event.physical_keycode
 		var d := _key_dir(k)
@@ -914,17 +1062,36 @@ func _unhandled_input(event: InputEvent) -> void:
 				dir_stack.append(d)
 			get_viewport().set_input_as_handled()
 		elif event.pressed:
-			if k in [KEY_SPACE, KEY_J, KEY_Z, KEY_ENTER, KEY_KP_0]:
-				_to_server(&"rpc_bomb")
+			if k in keys.bomb:
+				if _can_act():
+					_to_server(&"rpc_bomb")
 				get_viewport().set_input_as_handled()
-			elif k in [KEY_SHIFT, KEY_K, KEY_X, KEY_E, KEY_CTRL]:
-				_to_server(&"rpc_action")
+			elif k in keys.action:
+				if _can_act():
+					_to_server(&"rpc_action")
 				get_viewport().set_input_as_handled()
-	elif event is InputEventJoypadButton and event.pressed:
+	elif event is InputEventJoypadButton and event.pressed and _can_act():
 		if event.button_index == JOY_BUTTON_A:
 			_to_server(&"rpc_bomb")
 		elif event.button_index == JOY_BUTTON_B or event.button_index == JOY_BUTTON_X:
 			_to_server(&"rpc_action")
+
+
+## Bomba/ação só valem com a rodada rolando e depois de um respiro no começo dela:
+## uma tecla apertada no fim da rodada anterior (ex.: Enter do chat) não solta bomba no nascimento.
+func _can_act() -> bool:
+	return cl_state == "round" and Time.get_ticks_msec() - _round_start_ms >= ROUND_INPUT_GRACE_MS
+
+
+@rpc("authority", "reliable")
+func rpc_rematch_votes(voters: Array, needed: int) -> void:
+	if Net.is_dedicated or view == null:
+		return
+	cl_votes = voters
+	var names := {}
+	for id in voters:
+		names[id] = _name_of(id)
+	results.set_votes(voters, needed, my_id, names)
 
 
 func _notification(what: int) -> void:
@@ -938,12 +1105,27 @@ func _process(_dt: float) -> void:
 	var vs := get_viewport().get_visible_rect().size
 	var top := 50.0
 	var bottom := 40.0
-	var map := Vector2(G.W * G.TILE, G.H * G.TILE)
+	var map := Vector2(view.mw * G.TILE, view.mh * G.TILE)
 	var s := minf((vs.x - 16.0) / map.x, (vs.y - top - bottom) / map.y)
 	if s >= 1.0:
 		s = floorf(s * 4.0) / 4.0
 	view.scale = Vector2(s, s)
 	view.position = Vector2((vs.x - map.x * s) * 0.5, top + (vs.y - top - bottom - map.y * s) * 0.5).round()
+	# painel "SEUS ITENS" encostado no lado direito da arena, alinhado com o topo dela.
+	# Em tela estreita (sem sobra) fica por cima da arena, encostado na borda da tela.
+	var panel_w := clampf(vs.x - (view.position.x + map.x * s) - 10.0, 170.0, 280.0)
+	var x0 := minf(view.position.x + map.x * s + 6.0, vs.x - panel_w - 10.0)
+	hud_items.offset_left = x0
+	hud_items.offset_right = x0 + panel_w
+	hud_items.offset_top = view.position.y
+	# painel "ENTRARAM:" espelhado no lado esquerdo da arena (sem sobra: encostado na borda da tela)
+	if hud_joined.visible:
+		var jw := hud_joined.get_combined_minimum_size().x
+		var jx := maxf(view.position.x - jw - 6.0, 10.0)
+		# o "● REC" fica no canto (até x ~120, y ~100): se o painel chegar lá, desce um pouco
+		var jy := view.position.y if jx > 120.0 else maxf(view.position.y, 112.0)
+		hud_joined.position = Vector2(jx, jy)
+		hud_joined.size = hud_joined.get_combined_minimum_size()
 
 
 # =================================================================== UI
@@ -1037,6 +1219,10 @@ func _build_ui() -> void:
 	settings = SettingsMenu.new()
 	settings.music_vol = music_vol
 	settings.sfx_vol = sfx_vol
+	settings.crt = crt
+	settings.interference = interference
+	settings.colorblind = colorblind
+	settings.keys = keys.duplicate(true)
 	settings.test_sfx = func(): view.play_boom()
 	ui.add_child(settings)
 	gear_btn.pressed.connect(settings.open)
@@ -1047,6 +1233,35 @@ func _build_ui() -> void:
 		music_vol = m
 		sfx_vol = f
 		_save_settings())
+	settings.prefs_changed.connect(func():
+		crt = settings.crt
+		interference = settings.interference
+		var palette_changed: bool = colorblind != settings.colorblind
+		colorblind = settings.colorblind
+		keys = settings.keys.duplicate(true)
+		dir_stack.clear()
+		_apply_prefs(palette_changed)
+		_save_settings())
+	_apply_prefs(false)
+
+
+## Aplica vídeo/acessibilidade/controles escolhidos nas configurações.
+func _apply_prefs(palette_changed: bool) -> void:
+	cctv.set_intensity(crt, interference)
+	G.colorblind = colorblind
+	help_label.text = _help_text()
+	if palette_changed:
+		_refresh_lobby()
+		if not chip_ids.is_empty():
+			_rebuild_chips(chip_ids)
+
+
+func _help_text() -> String:
+	var mv := PackedStringArray()
+	for a in ["up", "left", "down", "right"]:
+		mv.append(SettingsMenu.key_name(keys[a][0]))
+	return "Teclado: %s movem • %s solta bomba • %s ação  (mude em Configurações)\nCelular: direcional à esquerda, botões à direita" % [
+		"/".join(mv), SettingsMenu.key_name(keys.bomb[0]), SettingsMenu.key_name(keys.action[0])]
 
 
 ## Inicialização do "sistema de câmeras" ao abrir o jogo (clique/toque/tecla pula).
@@ -1067,7 +1282,7 @@ func _build_boot() -> void:
 
 func _run_boot() -> void:
 	_show("boot")
-	var lines := ["BOMBOFFICE DVR v1.0", "", "INICIALIZANDO SISTEMA DE CÂMERAS..."]
+	var lines := ["BOMBOFFICE DVR v%s" % G.version(), "", "INICIALIZANDO SISTEMA DE CÂMERAS..."]
 	for i in 4:
 		lines.append("CAM %02d .......... OK" % (i + 1))
 	lines.append("")
@@ -1171,7 +1386,7 @@ func _build_menu() -> void:
 	MenuStyle.style_label(status_label, 16, MenuStyle.AMBER)
 	col.add_child(status_label)
 	var help := Label.new()
-	help.text = "Teclado: Setas/WASD movem • Espaço solta bomba • Shift/E ação\nCelular: direcional à esquerda, botões à direita"
+	help_label = help
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	MenuStyle.style_label(help, 15, MenuStyle.TEXT)
 	help.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
@@ -1237,6 +1452,10 @@ func _build_rooms() -> void:
 	room_name_edit.placeholder_text = "ex.: Sala do TI"
 	MenuStyle.style_line_edit(room_name_edit, 20)
 	right.add_child(room_name_edit)
+	room_name_error = MenuStyle.label("", 15, MenuStyle.REC, 3)
+	room_name_error.visible = false
+	right.add_child(room_name_error)
+	room_name_edit.text_changed.connect(func(_t): _set_room_name_error(""))
 	right.add_child(MenuStyle.label("SENHA (OPCIONAL)", 16, MenuStyle.MUTED, 4))
 	room_pass_edit = LineEdit.new()
 	room_pass_edit.max_length = ROOM_PASS_MAX
@@ -1354,12 +1573,26 @@ func _ask_password(code: String, msg: String) -> void:
 func _on_create_pressed() -> void:
 	var rname := room_name_edit.text.strip_edges()
 	if rname == "":
-		rooms_status.text = "Dê um nome para a sala."
+		_set_room_name_error("Dê um nome para a sala.")
 		room_name_edit.grab_focus()
 		return
+	_set_room_name_error("")
 	rooms_status.text = ""
 	_to_server(&"rpc_create_room", [rname, room_pass_edit.text, player_name])
 	room_pass_edit.text = ""
+
+
+## Erro do campo "nome da sala": texto logo abaixo dele e borda vermelha.
+func _set_room_name_error(msg: String) -> void:
+	room_name_error.text = msg
+	room_name_error.visible = msg != ""
+	for st in ["normal", "focus"]:
+		var sb: StyleBoxFlat = room_name_edit.get_theme_stylebox(st).duplicate()
+		if msg != "":
+			sb.border_color = MenuStyle.REC
+		else:
+			sb.border_color = MenuStyle.AMBER if st == "focus" else MenuStyle.MUTED
+		room_name_edit.add_theme_stylebox_override(st, sb)
 
 
 func _build_lobby() -> void:
@@ -1395,7 +1628,15 @@ func _build_lobby() -> void:
 	copy_btn = MenuStyle.DvrButton.new("COPIAR LINK", 20)
 	copy_btn.pressed.connect(_on_copy_pressed)
 	lb.add_child(copy_btn)
-	link_box = lb
+	# fundo opaco: o "SEM SINAL" das câmeras do fundo não aparece através do campo/botão
+	var link_panel := PanelContainer.new()
+	var lsb := MenuStyle.box(Color(0.02, 0.03, 0.03, 0.97), Color(MenuStyle.MUTED, 0.5), 1)
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		lsb.set_content_margin(side, 8)
+	lsb.content_margin_left = 14
+	link_panel.add_theme_stylebox_override("panel", lsb)
+	link_panel.add_child(lb)
+	link_box = link_panel
 	vb.add_child(link_box)
 
 	var cols := HBoxContainer.new()
@@ -1411,7 +1652,9 @@ func _build_lobby() -> void:
 	lp.add_child(left)
 	left.add_child(MenuStyle.label("JOGADORES  (MÁX. %d)" % G.MAX_PLAYERS, 20, MenuStyle.AMBER))
 	lobby_list = VBoxContainer.new()
-	lobby_list.add_theme_constant_override("separation", 6)
+	lobby_list.add_theme_constant_override("separation", LOBBY_ROW_GAP)
+	# altura fixa para 8 linhas: o painel (e o botão "+ BOT") não muda de lugar ao entrar alguém
+	lobby_list.custom_minimum_size.y = G.MAX_PLAYERS * LOBBY_ROW_H + (G.MAX_PLAYERS - 1) * LOBBY_ROW_GAP
 	left.add_child(lobby_list)
 	var spacer := Control.new()
 	spacer.custom_minimum_size.y = 6
@@ -1483,6 +1726,7 @@ func _build_lobby() -> void:
 	rp.add_child(right)
 	right.add_child(MenuStyle.label("ITENS  (ESCONDIDOS NAS MESAS)", 20, MenuStyle.AMBER))
 	var scroll := ScrollContainer.new()
+	items_scroll = scroll
 	scroll.custom_minimum_size = Vector2(470, 340)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	MenuStyle.style_scroll(scroll)
@@ -1491,21 +1735,33 @@ func _build_lobby() -> void:
 	items_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	items_vb.add_theme_constant_override("separation", 8)
 	scroll.add_child(items_vb)
+	item_rows.clear()
+	item_locks.clear()
 	for i in range(1, G.ITEM_COUNT):
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 12)
 		var icon := ItemIcon.new()
 		icon.item = i
+		icon.mouse_filter = Control.MOUSE_FILTER_PASS   # deixa a roda do mouse chegar na rolagem
 		row.add_child(icon)
+		item_rows.append(icon)
 		var txt := VBoxContainer.new()
 		txt.add_theme_constant_override("separation", 0)
 		txt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		txt.add_child(MenuStyle.label(String(G.ITEM_NAMES[i]).to_upper(), 16, MenuStyle.AMBER, 4))
 		var d := MenuStyle.label(G.ITEM_DESCS[i], 14, Color(1, 1, 1, 0.9), 3)
 		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		d.custom_minimum_size.x = 380
+		d.custom_minimum_size.x = 290
 		txt.add_child(d)
 		row.add_child(txt)
+		item_rows.append(txt)
+		# chave ATIVO/DESATIVADO: o líder liga/desliga o item para as partidas desta sala
+		var lock := ItemToggle.new()
+		lock.mouse_filter = Control.MOUSE_FILTER_PASS
+		var it := i
+		lock.pressed.connect(func(): _to_server(&"rpc_toggle_item", [it]))
+		row.add_child(lock)
+		item_locks.append(lock)
 		items_vb.add_child(row)
 
 
@@ -1539,14 +1795,32 @@ func _build_hud() -> void:
 	hud_abort.offset_right = right
 	hud_abort.offset_top = 8
 	hud_abort.offset_bottom = 8 + gs
-	hud_abort.pressed.connect(func(): _to_server(&"rpc_abort"))
+	hud_abort.pressed.connect(func(): abort_dialog.popup_centered())
 	hud.add_child(hud_abort)
+	# clique sem querer no ícone não pode derrubar a partida de todo mundo
+	abort_dialog = ConfirmationDialog.new()
+	abort_dialog.title = "Encerrar partida"
+	abort_dialog.dialog_text = "A partida acaba para todos e vocês voltam para a sala de espera.\nDeseja encerrar?"
+	abort_dialog.ok_button_text = "Encerrar partida"
+	abort_dialog.cancel_button_text = "Continuar jogando"
+	abort_dialog.confirmed.connect(func(): _to_server(&"rpc_abort"))
+	abort_dialog.theme = MenuStyle.dialog_theme()
+	ui.add_child(abort_dialog)
 	hud_stats = _label("", 16)
 	hud_stats.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	hud_stats.offset_top = -34
 	hud_stats.offset_left = 12
 	hud_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud.add_child(hud_stats)
+	hud_items = HudItemList.new()
+	hud_items.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	hud_items.visible = false
+	# fica abaixo do filtro de câmera (camada 2), para entrar no olho-de-peixe junto com a arena
+	hud_items_layer = CanvasLayer.new()
+	hud_items_layer.layer = 1
+	hud_items_layer.visible = false
+	add_child(hud_items_layer)
+	hud_items_layer.add_child(hud_items)
 	hud_ping = _label("", 13)
 	hud_ping.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
 	hud_ping.offset_left = -110
@@ -1555,6 +1829,21 @@ func _build_hud() -> void:
 	hud_ping.offset_bottom = -6
 	hud_ping.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud.add_child(hud_ping)
+	# quem entrou durante a rodada: encostado no lado esquerdo da arena, no mesmo estilo e na
+	# mesma camada do "SEUS ITENS" (dentro do olho-de-peixe); some quando todos estão jogando
+	hud_joined = PanelContainer.new()
+	hud_joined.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	hud_joined.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var jsb := MenuStyle.box(Color(0.0, 0.0, 0.0, 0.55), Color(0, 0, 0, 0), 0)
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		jsb.set_content_margin(side, 10)
+	hud_joined.add_theme_stylebox_override("panel", jsb)
+	hud_joined.visible = false
+	hud_items_layer.add_child(hud_joined)
+	hud_joined_list = VBoxContainer.new()
+	hud_joined_list.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_joined_list.add_theme_constant_override("separation", 2)
+	hud_joined.add_child(hud_joined_list)
 
 
 func _build_overlay() -> void:
@@ -1595,6 +1884,12 @@ func _build_overlay() -> void:
 	msg_row.add_child(msg_edit)
 	msg_row.add_child(_button("Enviar", _send_winner_msg, 16))
 	vb.add_child(msg_row)
+	results = ResultsPanel.new()
+	ui.add_child(results)
+	results.rematch_pressed.connect(func(): _to_server(&"rpc_rematch"))
+	results.lobby_pressed.connect(func(): _to_server(&"rpc_results_lobby"))
+	results.leave_pressed.connect(_on_leave_room_pressed)
+	results.message_sent.connect(func(t: String): _to_server(&"rpc_winner_msg", [t]))
 
 
 func _show(which: String) -> void:
@@ -1603,6 +1898,7 @@ func _show(which: String) -> void:
 	for k in screens:
 		screens[k].visible = (k == which)
 	view.visible = which == "game"
+	hud_items_layer.visible = which == "game"
 	cctv.set_screen(which)
 	if changed and which != "boot":
 		cctv.screen_cut()    # troca de tela: a câmera falha por um instante
@@ -1612,8 +1908,11 @@ func _show(which: String) -> void:
 		music.fade_out()     # a partida começou: a música some aos poucos
 	elif which != "boot":
 		music.play_intro()   # menu / sala de espera: sorteia e toca em loop
+	if which == "lobby" and changed:
+		items_scroll.set_deferred("scroll_vertical", 0)   # legenda de itens sempre começa do topo
 	if which != "game":
 		overlay.visible = false
+		results.visible = false
 		dir_stack.clear()
 
 
@@ -1626,7 +1925,7 @@ func _show_winner_overlay(winner: int, title: String, w: Dictionary) -> void:
 	if winner == 0:
 		return
 	var keep_msg: String = winner_disp.message if same_winner else ""
-	winner_disp.show_winner(G.PLAYER_COLORS[_color_of(winner)])
+	winner_disp.show_winner(G.player_color(_color_of(winner)))
 	winner_disp.message = keep_msg
 	winner_disp.visible = true
 	cl_winner = winner
@@ -1674,9 +1973,10 @@ func _refresh_lobby() -> void:
 	for e in cl_players:
 		var hb := HBoxContainer.new()
 		hb.add_theme_constant_override("separation", 10)
+		hb.custom_minimum_size.y = LOBBY_ROW_H
 		var sw := Panel.new()
 		var sb := StyleBoxFlat.new()
-		sb.bg_color = G.PLAYER_COLORS[int(e[2]) % G.PLAYER_COLORS.size()]
+		sb.bg_color = G.player_color(int(e[2]))
 		sb.border_color = MenuStyle.INK
 		sb.set_border_width_all(2)
 		sb.skew = Vector2(0.25, 0)
@@ -1685,6 +1985,19 @@ func _refresh_lobby() -> void:
 		sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		hb.add_child(sw)
 		hb.add_child(MenuStyle.label(String(e[1]).to_upper(), 20))
+		if e[3]:
+			# dificuldade do bot: o líder clica para trocar (Fácil -> Normal -> Difícil)
+			var lvl := int(e[4]) if e.size() > 4 else 1
+			var db := MenuStyle.DvrButton.new(BOT_LEVELS[lvl], 14, false, BOT_LEVEL_COLORS[lvl])
+			db.focus_mode = Control.FOCUS_NONE
+			db.custom_minimum_size.x = 92
+			db.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			db.tooltip_text = "Dificuldade do bot (clique para trocar)"
+			var bot_id: int = e[0]
+			db.pressed.connect(func(): _to_server(&"rpc_bot_difficulty", [bot_id]))
+			db.disabled = my_id != cl_leader
+			db.add_theme_color_override("font_disabled_color", BOT_LEVEL_COLORS[lvl])
+			hb.add_child(db)
 		if e[0] == cl_leader:
 			hb.add_child(MenuStyle.label("LÍDER", 15, MenuStyle.AMBER, 4))
 		if e[0] == my_id:
@@ -1695,6 +2008,16 @@ func _refresh_lobby() -> void:
 	wait_label.visible = not is_leader
 	wait_label.text = "AGUARDANDO O LÍDER INICIAR A PARTIDA...\nVitórias para vencer: %d  •  Tempo: %s" % [cl_cfg_wins, _fmt_time(cl_cfg_time)]
 	wins_value.text = str(cl_cfg_wins)
+	# itens desativados: ícone e texto apagados, chave em DESATIVADO (só o líder pode mexer)
+	for i in range(1, G.ITEM_COUNT):
+		var off := (cl_blocked_items & (1 << i)) != 0
+		var a := 0.3 if off else 1.0
+		(item_rows[(i - 1) * 2] as Control).modulate.a = a
+		(item_rows[(i - 1) * 2 + 1] as Control).modulate.a = a
+		var lock: ItemToggle = item_locks[i - 1]
+		lock.disabled = not is_leader
+		lock.active = not off
+		lock.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if is_leader else Control.CURSOR_ARROW
 	time_value.text = _fmt_time(cl_cfg_time)
 	var n := cl_players.size()
 	start_btn.text = "INICIAR PARTIDA (%d JOGADOR%s)" % [n, "" if n == 1 else "ES"]
@@ -1742,22 +2065,42 @@ func _on_copy_pressed() -> void:
 	copy_btn.text = "COPIAR LINK"
 
 
+## Canto esquerdo durante a partida: quem entrou na sala e ainda não está jogando
+## (entra na próxima rodada). Some quando todos da sala estão no jogo.
+func _refresh_joined() -> void:
+	if hud_joined == null:
+		return
+	var waiting: Array = []
+	# chip_ids = quem está na rodada (vem do rpc_round_start ou, para quem acabou de entrar, do snapshot)
+	if cl_state != "lobby" and cl_state != "match_end" and not chip_ids.is_empty():
+		for e in cl_players:
+			if not chip_ids.has(e[0]):
+				waiting.append(e)
+	hud_joined.visible = not waiting.is_empty()
+	for c in hud_joined_list.get_children():
+		c.queue_free()
+	if waiting.is_empty():
+		return
+	var title := MenuStyle.label("ENTRARAM:", 16, MenuStyle.AMBER, 3)
+	hud_joined_list.add_child(title)
+	for e in waiting:
+		var txt := "> %s" % str(e[1]).to_upper() + (" (VOCÊ)" if e[0] == my_id else "")
+		hud_joined_list.add_child(MenuStyle.label(txt, 15, G.player_color(int(e[2])), 3))
+	hud_joined_list.add_child(MenuStyle.label("JOGAM NA PRÓXIMA RODADA", 13, MenuStyle.MUTED, 3))
+	hud_joined.reset_size()
+
+
 func _rebuild_chips(ids: Array) -> void:
 	chip_ids = ids.duplicate()
 	for c in hud_chips.get_children():
 		c.queue_free()
 	chips.clear()
 	for id in ids:
-		var hb := HBoxContainer.new()
-		var sw := ColorRect.new()
-		sw.custom_minimum_size = Vector2(16, 16)
-		sw.color = G.PLAYER_COLORS[_color_of(id)]
-		sw.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		hb.add_child(sw)
-		var lb := _label(_name_of(id), 15)
-		hb.add_child(lb)
-		hud_chips.add_child(hb)
-		chips[id] = [hb, lb]
+		var chip := PlayerChip.new()
+		hud_chips.add_child(chip)
+		chip.set_state(_name_of(id), true, _color_of(id))
+		chips[id] = chip
+	_refresh_joined()
 
 
 func _update_hud(s: Array) -> void:
@@ -1773,32 +2116,51 @@ func _update_hud(s: Array) -> void:
 	for e in s[4]:
 		var id: int = e[0]
 		if chips.has(id):
-			(chips[id][1] as Label).text = "%s  %d" % [_name_of(id), int(cl_wins.get(id, 0))]
-			(chips[id][0] as Control).modulate.a = 1.0 if e[3] else 0.3
+			(chips[id] as PlayerChip).set_state("%s  %d" % [_name_of(id), int(cl_wins.get(id, 0))], e[3], _color_of(id))
 		if id == my_id:
 			mine = e
 	hud_abort.visible = my_id == cl_leader
 	if mine == null:
-		hud_stats.text = "Assistindo — você entra na próxima partida."
+		hud_stats.text = "Assistindo — você entra na próxima rodada."
+		hud_items.visible = false
+		hud_items.clear_now()
 		return
+	hud_items.visible = true
 	if not mine[3]:
 		hud_stats.text = "Você foi eliminado — assistindo..."
+		hud_items.set_entries([])
 		return
-	var parts := PackedStringArray()
-	parts.append("Bombas: %d" % mine[8])
-	parts.append("Fogo: %d" % mine[9])
-	parts.append("Velocidade: %d" % (int(mine[10]) + 1))
+	hud_stats.text = ""
+	# lista de itens coletados (cada linha aparece/some com animação no painel)
+	var list: Array = []
+	# números sempre visíveis: bombas disponíveis/total, alcance e velocidade
+	var bmax := int(mine[8])
+	# item = ícone mostrado antes do ">" (sprite de assets/sprites/items/)
+	list.append({key = "bombs", text = "Bombas %d/%d" % [maxi(0, bmax - int(mine[15])), bmax], quiet = true,
+		item = G.I_BOMB_UP})
+	var fire := int(mine[9])
+	var full := fire >= G.MAX_FIRE
+	list.append({key = "fire", text = "Alcance máx." if full else "Alcance %d" % fire, quiet = true,
+		item = G.I_FULL_FIRE if full else G.I_FIRE_UP})
+	list.append({key = "speed", text = "Velocidade +%d" % int(mine[10]), quiet = true, item = G.I_SPEED_UP})
 	var bits: int = mine[6]
 	for i in ABILITY_NAMES.size():
 		if (bits & (1 << i)) != 0:
-			parts.append(ABILITY_NAMES[i])
+			var it := G.I_KICK + i   # Chute, Luva, Remoto, Perfurante, Linha, Super, Atravessa paredes/bombas
+			if i == 6 or i == 7:   # atravessa paredes / bombas: têm tempo
+				var tl := float(mine[13 if i == 6 else 14])
+				list.append({key = "ab%d" % i, text = "%s %ds" % [ABILITY_NAMES[i], ceili(tl)], timer = tl, item = it})
+			else:
+				list.append({key = "ab%d" % i, text = ABILITY_NAMES[i], item = it})
 	if (bits & 256) != 0:
-		parts.append("Colete %ds" % ceili(mine[12]))
+		list.append({key = "vest", text = "Colete %ds" % ceili(mine[12]), timer = float(mine[12]), item = G.I_VEST})
 	if (bits & 1024) != 0:
-		parts.append("Coração")
+		list.append({key = "heart", text = "Coração", item = G.I_HEART})
 	if int(mine[7]) != 0:
-		parts.append("Caveira: %s %ds" % [G.DISEASE_NAMES[mine[7]], ceili(mine[11])])
-	hud_stats.text = "  •  ".join(parts)
+		list.append({key = "skull%d" % int(mine[7]),
+			text = "Caveira: %s %ds" % [G.DISEASE_NAMES[mine[7]], ceili(mine[11])], timer = float(mine[11]),
+			item = G.I_SKULL})
+	hud_items.set_entries(list)
 
 
 func _name_of(id: int) -> String:
@@ -1811,8 +2173,8 @@ func _name_of(id: int) -> String:
 func _color_of(id: int) -> int:
 	for e in cl_players:
 		if e[0] == id:
-			return int(e[2]) % G.PLAYER_COLORS.size()
-	return int(view.colors.get(id, 0)) % G.PLAYER_COLORS.size()
+			return posmod(int(e[2]), G.PLAYER_COLORS.size())
+	return posmod(int(view.colors.get(id, 0)), G.PLAYER_COLORS.size())
 
 
 func _scoreboard(w: Dictionary) -> String:
@@ -1835,6 +2197,14 @@ func _load_settings() -> void:
 		player_name = str(cf.get_value("player", "name", ""))
 		music_vol = clampf(float(cf.get_value("audio", "music", 0.8)), 0.0, 1.0)
 		sfx_vol = clampf(float(cf.get_value("audio", "sfx", 0.8)), 0.0, 1.0)
+		crt = clampf(float(cf.get_value("video", "crt", 1.0)), 0.0, 1.0)
+		interference = bool(cf.get_value("video", "interference", true))
+		colorblind = bool(cf.get_value("access", "colorblind", false))
+		for a in SettingsMenu.ACTIONS:
+			var v = cf.get_value("keys", a, null)
+			if v is Array and (v as Array).size() == 2:
+				keys[a] = [int(v[0]), int(v[1])]
+	G.colorblind = colorblind
 
 
 func _save_settings() -> void:
@@ -1842,4 +2212,9 @@ func _save_settings() -> void:
 	cf.set_value("player", "name", player_name)
 	cf.set_value("audio", "music", music_vol)
 	cf.set_value("audio", "sfx", sfx_vol)
+	cf.set_value("video", "crt", crt)
+	cf.set_value("video", "interference", interference)
+	cf.set_value("access", "colorblind", colorblind)
+	for a in keys:
+		cf.set_value("keys", a, keys[a])
 	cf.save(SETTINGS_PATH)
