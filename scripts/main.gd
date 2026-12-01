@@ -1282,7 +1282,7 @@ func _build_boot() -> void:
 
 func _run_boot() -> void:
 	_show("boot")
-	var lines := ["BOMBOFFICE DVR v1.0", "", "INICIALIZANDO SISTEMA DE CÂMERAS..."]
+	var lines := ["BOMBOFFICE DVR v%s" % G.version(), "", "INICIALIZANDO SISTEMA DE CÂMERAS..."]
 	for i in 4:
 		lines.append("CAM %02d .......... OK" % (i + 1))
 	lines.append("")
@@ -2135,25 +2135,31 @@ func _update_hud(s: Array) -> void:
 	var list: Array = []
 	# números sempre visíveis: bombas disponíveis/total, alcance e velocidade
 	var bmax := int(mine[8])
-	list.append({key = "bombs", text = "Bombas %d/%d" % [maxi(0, bmax - int(mine[15])), bmax], quiet = true})
+	# item = ícone mostrado antes do ">" (sprite de assets/sprites/items/)
+	list.append({key = "bombs", text = "Bombas %d/%d" % [maxi(0, bmax - int(mine[15])), bmax], quiet = true,
+		item = G.I_BOMB_UP})
 	var fire := int(mine[9])
-	list.append({key = "fire", text = "Alcance máx." if fire >= G.MAX_FIRE else "Alcance %d" % fire, quiet = true})
-	list.append({key = "speed", text = "Velocidade +%d" % int(mine[10]), quiet = true})
+	var full := fire >= G.MAX_FIRE
+	list.append({key = "fire", text = "Alcance máx." if full else "Alcance %d" % fire, quiet = true,
+		item = G.I_FULL_FIRE if full else G.I_FIRE_UP})
+	list.append({key = "speed", text = "Velocidade +%d" % int(mine[10]), quiet = true, item = G.I_SPEED_UP})
 	var bits: int = mine[6]
 	for i in ABILITY_NAMES.size():
 		if (bits & (1 << i)) != 0:
+			var it := G.I_KICK + i   # Chute, Luva, Remoto, Perfurante, Linha, Super, Atravessa paredes/bombas
 			if i == 6 or i == 7:   # atravessa paredes / bombas: têm tempo
 				var tl := float(mine[13 if i == 6 else 14])
-				list.append({key = "ab%d" % i, text = "%s %ds" % [ABILITY_NAMES[i], ceili(tl)], timer = tl})
+				list.append({key = "ab%d" % i, text = "%s %ds" % [ABILITY_NAMES[i], ceili(tl)], timer = tl, item = it})
 			else:
-				list.append({key = "ab%d" % i, text = ABILITY_NAMES[i]})
+				list.append({key = "ab%d" % i, text = ABILITY_NAMES[i], item = it})
 	if (bits & 256) != 0:
-		list.append({key = "vest", text = "Colete %ds" % ceili(mine[12]), timer = float(mine[12])})
+		list.append({key = "vest", text = "Colete %ds" % ceili(mine[12]), timer = float(mine[12]), item = G.I_VEST})
 	if (bits & 1024) != 0:
-		list.append({key = "heart", text = "Coração"})
+		list.append({key = "heart", text = "Coração", item = G.I_HEART})
 	if int(mine[7]) != 0:
 		list.append({key = "skull%d" % int(mine[7]),
-			text = "Caveira: %s %ds" % [G.DISEASE_NAMES[mine[7]], ceili(mine[11])], timer = float(mine[11])})
+			text = "Caveira: %s %ds" % [G.DISEASE_NAMES[mine[7]], ceili(mine[11])], timer = float(mine[11]),
+			item = G.I_SKULL})
 	hud_items.set_entries(list)
 
 

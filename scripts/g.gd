@@ -16,6 +16,11 @@ const DEFAULT_PORT := 9080
 # em vez de entrar na sala e decodificar o snapshot errado.
 const PROTOCOL := 4
 
+
+## Versão do jogo: application/config/version no project.godot (aparece na inicialização).
+static func version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version", "1.0.0"))
+
 # ---------------------------------------------------------------- tiles
 const T_EMPTY := 0
 const T_HARD := 1         # bloco indestrutível (borda e pilares)

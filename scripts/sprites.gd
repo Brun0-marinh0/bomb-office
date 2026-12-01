@@ -61,7 +61,8 @@ func is_custom(key: String) -> bool:
 func draw_item(ci: CanvasItem, item: int, rect: Rect2) -> void:
 	if item <= 0 or item >= G.ITEM_COUNT:
 		return
-	var key: String = "item_" + G.ITEM_KEYS[item]
+	# arte em assets/sprites/items/item_<nome>.png; item sem PNG continua no bloco colorido com sigla
+	var key: String = "items/item_" + G.ITEM_KEYS[item]
 	ci.draw_texture_rect(tex(key), rect, false)
 	if not is_custom(key):
 		var font := ThemeDB.fallback_font
@@ -90,8 +91,8 @@ func _placeholder(key: String) -> Texture2D:
 			return _block(Color(1, 1, 1), 3, true)
 		"flame":
 			return _flame()
-	if key.begins_with("item_"):
-		var i: int = G.ITEM_KEYS.find(key.substr(5))
+	if key.get_file().begins_with("item_"):
+		var i: int = G.ITEM_KEYS.find(key.get_file().substr(5))
 		if i > 0:
 			return _block(G.ITEM_COLORS[i], 3, true)
 	return _block(Color.MAGENTA, 0, false)
