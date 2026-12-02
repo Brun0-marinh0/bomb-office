@@ -51,6 +51,31 @@ func seq(prefix: String) -> Array:
 	return list
 
 
+## Chão do mapa alagado: usa floor_water.png / floor_water_alt.png se existirem; senão pega o
+## chão normal e troca o verde por azul (gerado uma vez e guardado).
+func water_floor(key: String) -> Texture2D:
+	var wkey := key.replace("floor", "floor_water")
+	if is_custom(wkey):
+		return tex(wkey)
+	var ck := "water:" + key
+	if _cache.has(ck):
+		return _cache[ck]
+	var img: Image = tex(key).get_image()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	for y in img.get_height():
+		for x in img.get_width():
+			var c := img.get_pixel(x, y)
+			if c.a <= 0.0:
+				continue
+			# matiz para azul água forte (só aparece se não houver assets/sprites/water/)
+			img.set_pixel(x, y, Color.from_hsv(0.6, minf(1.0, c.s * 1.6 + 0.2), minf(1.0, c.v * 1.25), c.a))
+	var t := ImageTexture.create_from_image(img)
+	_cache[ck] = t
+	return t
+
+
 func is_custom(key: String) -> bool:
 	if not _cache.has(key):
 		tex(key)
