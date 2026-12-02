@@ -149,6 +149,14 @@ numa VPS com TLS (`--cert=fullchain.pem --key=privkey.pem` ativa `wss://`). O li
 
 - Arena com pilares indestrutíveis e blocos destrutíveis aleatórios; cada jogador começa num canto ou no meio de um lado (até 8).
   O tamanho muda a cada rodada com a quantidade de jogadores (bots contam): 1–2 → 13x11, 3–4 → 17x13, 5–6 → 19x15, 7–8 → 21x17 (`MAP_SIZES` em `scripts/g.gd`).
+- **Votação do mapa:** quando o líder clica INICIAR, todos da sala votam em 10 s (acaba antes se todos votarem):
+  **Normal**, **Alagado** ou **Os dois** (cada rodada sorteia um dos dois). Empate = vale o voto do líder;
+  ninguém votou = Normal. A revanche usa o mesmo mapa.
+- **Mapa Alagado:** chão azul, gotas caindo e jacarés. Círculos escuros aparecem no chão e crescem sozinhos
+  (devagar), com alguém passando por cima e mais rápido com alguém parado em cima. Cheio (32x32), o jacaré
+  sai quando alguém pisa e volta depois de 1 s; quem fica 1 s em cima é pego, afunda junto e volta preso por 2 s.
+  Explosão em cima do círculo espanta o jacaré (o círculo encolhe ou some) e bomba chutada/arremessada num
+  círculo cheio é engolida. Na morte súbita aparecem mais círculos. Ajustes em `scripts/g.gd` (`GATOR_*`).
 - Quem entra na sala com a partida em andamento assiste a rodada atual (aparece em "ENTRARAM:", ao lado da arena) e joga a partir da próxima rodada, com 0 vitórias.
 - Bomba explode em cruz após 2,5 s; o fogo para no primeiro bloco destrutível (e o destrói), destrói itens e detona outras bombas em cadeia.
 - Começa com 1 bomba e fogo 2. Não dá para atravessar bombas (exceto a que você acabou de soltar).

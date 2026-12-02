@@ -36,11 +36,20 @@ var _danger_frame := -1
 var mw := G.W
 var mh := G.H
 var sudden_step := G.SUDDEN_STEP   # mapa maior: blocos caem mais rápido para fechar no mesmo tempo
+# mapa alagado: círculos no chão que viram jacarés (veja _update_gators)
+var flooded := false
+var gators: Array = []      # {cell, size 0..1, state G.GS_*, t, victim, contact {id: s}}
+var _gator_timer := 0.0
+var gator_speed := 1.0      # teste (--gator-speed): acelera o aparecimento e o crescimento dos círculos
+var gator_bite_test := false   # teste (--gator-bite-test): círculo cheio embaixo de um humano
 
 
 # ====================================================================== setup
-func start_round(roster: Array, round_time: float) -> void:
+func start_round(roster: Array, round_time: float, flood := false) -> void:
 	rng.randomize()
+	flooded = flood
+	gators.clear()
+	_gator_timer = G.GATOR_SPAWN * 0.5
 	var size := G.map_size(roster.size())
 	mw = size.x
 	mh = size.y
@@ -99,6 +108,7 @@ func _new_player(r: Dictionary, spawn: Vector2i) -> Dictionary:
 		"collected": [], "ai_path": [], "ai_timer": 0.0, "moving": false,
 		"kills": 0, "suicide": false, "picked": 0,   # estatísticas da rodada (tela de resultado)
 		"diff": int(r.get("difficulty", 1)), "ai_soft": 0.0, "ai_seen": 0.0, "ai_fleeing": false,
+		"held": false, "stun_t": 0.0,   # na boca do jacaré / preso depois de ser pego
 	}
 
 
@@ -180,12 +190,14 @@ func tick(dt: float) -> void:
 	for p in players.values():
 		if not p.alive:
 			continue
-		if p.bot:
+		if p.bot and not _stuck(p):
 			_bot_think(p, dt)
 		_update_status(p, dt)
 		if p.alive:
 			_move_player(p, dt)
 	_update_bombs(dt)
+	if flooded:
+		_update_gators(dt)
 	_update_fire(dt)
 	_check_hits()
 	_check_pickups()
@@ -193,7 +205,14 @@ func tick(dt: float) -> void:
 	_check_end(dt)
 
 
+## Na boca do jacaré ou preso depois: não anda, não solta bomba, não usa ação.
+func _stuck(p: Dictionary) -> bool:
+	return p.held or p.stun_t > 0.0
+
+
 func _update_status(p: Dictionary, dt: float) -> void:
+	if p.stun_t > 0.0:
+		p.stun_t = maxf(0.0, p.stun_t - dt)
 	if p.vest_t > 0.0:
 		p.vest_t = maxf(0.0, p.vest_t - dt)
 	if p.invuln_t > 0.0:
@@ -253,6 +272,9 @@ func _passable(p: Dictionary, c: Vector2i) -> bool:
 	var b = _bomb_at(c)
 	if b != null and not p.bomb_pass and not b.pass_ids.has(p.id):
 		return false
+	# bots desviam de jacaré armado (o jogador humano é que precisa prestar atenção)
+	if p.bot and flooded and not gators.is_empty() and G.cell_of(p.pos) != c and _gator_armed(c):
+		return false
 	return true
 
 
@@ -266,7 +288,7 @@ func _move_player(p: Dictionary, dt: float) -> void:
 	if p.disease == G.D_REVERSE:
 		d = -d
 		d2 = -d2
-	if d == Vector2i.ZERO:
+	if d == Vector2i.ZERO or _stuck(p):
 		return
 	if not _step(p, d, dt) and d2 != Vector2i.ZERO:
 		_step(p, d2, dt)
@@ -351,7 +373,7 @@ func _has_power_bomb(id: int) -> bool:
 
 
 func _try_place_bomb(p: Dictionary, allow_line: bool) -> void:
-	if not running or not p.alive or p.disease == G.D_CONSTIPATION:
+	if not running or not p.alive or p.disease == G.D_CONSTIPATION or _stuck(p):
 		return
 	var cell: Vector2i = G.cell_of(p.pos)
 	if _bomb_at(cell) != null:
@@ -403,7 +425,7 @@ func _place_line(p: Dictionary, cell: Vector2i) -> void:
 
 
 func _do_action(p: Dictionary) -> void:
-	if not running or not p.alive:
+	if not running or not p.alive or _stuck(p):
 		return
 	if p.punch:
 		var here: Vector2i = G.cell_of(p.pos)
@@ -475,6 +497,8 @@ func _update_bombs(dt: float) -> void:
 			continue
 		if b.move != Vector2i.ZERO:
 			_slide(b, dt)
+			if b.dead:   # engolida por um jacaré
+				continue
 		if flames[_idx(b.cell)] > 0.0:
 			b.remote = false
 			b.fuse = minf(b.fuse, G.CHAIN_DELAY)
@@ -510,6 +534,7 @@ func _land(b: Dictionary) -> void:
 	b.cell = cell
 	b.pos = G.center_of(cell)
 	_danger_frame = -1
+	_gator_eat(b)
 
 
 func _slide(b: Dictionary, dt: float) -> void:
@@ -525,6 +550,7 @@ func _slide(b: Dictionary, dt: float) -> void:
 	b.pos += axis * step
 	b.cell = G.cell_of(b.pos)
 	_danger_frame = -1
+	_gator_eat(b)
 
 
 func _explode(b: Dictionary) -> void:
@@ -540,6 +566,7 @@ func _explode(b: Dictionary) -> void:
 	flames[ok] = G.FLAME_TIME
 	flame_owner[ok] = b.owner
 	items[ok] = G.I_NONE
+	_scare_gator(origin)
 	for d in G.DIRS:
 		for i in range(1, int(b.range) + 1):
 			var c: Vector2i = origin + d * i
@@ -562,6 +589,7 @@ func _explode(b: Dictionary) -> void:
 				break
 			flames[k] = G.FLAME_TIME
 			flame_owner[k] = b.owner
+			_scare_gator(c)
 			var ob = _bomb_at(c)
 			if ob != null:
 				ob.remote = false
@@ -590,7 +618,7 @@ func _update_fire(dt: float) -> void:
 # ====================================================================== dano, itens, doenças
 func _check_hits() -> void:
 	for p in players.values():
-		if not p.alive:
+		if not p.alive or p.held:   # na boca do jacaré: está debaixo d'água
 			continue
 		var k: int = _idx(G.cell_of(p.pos))
 		if flames[k] > 0.0 or tiles[k] == G.T_BURNING:
@@ -740,6 +768,11 @@ func _drop_block(c: Vector2i) -> void:
 		if not bombs[i].fly and bombs[i].cell == c:
 			bombs[i].dead = true
 			bombs.remove_at(i)
+	# bloco caiu em cima de um buraco de jacaré: o buraco some (quem estava na boca é solto e esmagado)
+	for i in range(gators.size() - 1, -1, -1):
+		if gators[i].cell == c:
+			_release_victim(gators[i])
+			gators.remove_at(i)
 	for p in players.values():
 		if p.alive and G.cell_of(p.pos) == c:
 			_kill(p)
@@ -840,7 +873,10 @@ func snapshot() -> Array:
 			kind |= 4
 		var frac := 1.0 if b.remote else clampf(b.fuse / G.FUSE, 0.0, 1.0)
 		bl.append([b.id, b.pos.x, b.pos.y, z, kind, frac])
-	return [time_left, tiles, fl, vis_items, pl, bl, sudden_active, mw, mh]
+	var gl: Array = []
+	for g in gators:
+		gl.append([_idx(g.cell), g.size, g.state, _gator_progress(g), g.victim])
+	return [time_left, tiles, fl, vis_items, pl, bl, sudden_active, mw, mh, flooded, gl]
 
 
 func _bits(p: Dictionary) -> int:
@@ -857,7 +893,199 @@ func _bits(p: Dictionary) -> int:
 	if p.invuln_t > 0.0: b |= 512
 	if p.hearts > 0: b |= 1024
 	if p.moving: b |= 2048
+	if p.held: b |= 4096        # na boca do jacaré (o cliente desenha junto com o jacaré)
+	if p.stun_t > 0.0: b |= 8192   # preso depois de ser pego
 	return b
+
+
+# ====================================================================== jacarés (mapa alagado)
+## Círculo escuro no chão que cresce quando alguém pisa (mais rápido parado) e sozinho, devagar.
+## Cheio (size 1) = jacaré armado: quem pisa faz ele subir; quem fica GATOR_BITE_HOLD em cima
+## é pego, afunda junto e volta preso por GATOR_STUN. Fogo espanta; bomba chutada/arremessada
+## num círculo cheio é engolida.
+const BITE_UP_T := G.GATOR_RISE * 1.5     # subindo com o jogador na boca
+const BITE_SINK_T := G.GATOR_RISE * 2.0   # descendo com ele
+
+
+func _update_gators(dt: float) -> void:
+	_gator_timer -= dt * gator_speed
+	if _gator_timer <= 0.0:
+		_gator_timer = G.GATOR_SPAWN_SUDDEN if sudden_active else G.GATOR_SPAWN
+		if gators.size() < 2 + players.size() / 2:
+			_spawn_gator()
+	for g in gators.duplicate():
+		var on := _players_on(g.cell)
+		g.t += dt
+		match int(g.state):
+			G.GS_GROW:
+				if g.size < 1.0:
+					var grow := G.GATOR_GROW_IDLE
+					for p in on:
+						grow += G.GATOR_GROW_WALK if p.moving else G.GATOR_GROW_STAND
+					g.size = minf(1.0, g.size + grow * dt * gator_speed)
+				elif not on.is_empty():
+					_gator_state(g, G.GS_RISE)
+			G.GS_RISE:
+				if g.t >= G.GATOR_RISE:
+					_gator_state(g, G.GS_UP)
+			G.GS_UP:
+				if g.t >= G.GATOR_UP and on.is_empty():
+					_gator_state(g, G.GS_SINK)
+			G.GS_SINK:
+				if g.t >= G.GATOR_RISE:
+					_gator_state(g, G.GS_GROW)   # continua cheio (armado)
+			G.GS_BITE_RISE:
+				if g.t >= BITE_UP_T:
+					_gator_state(g, G.GS_BITE_SINK)
+			G.GS_BITE_SINK:
+				if g.t >= BITE_SINK_T:
+					# afundou: o jogador volta no lugar, preso
+					if players.has(g.victim) and players[g.victim].alive:
+						var v: Dictionary = players[g.victim]
+						v.held = false
+						v.stun_t = G.GATOR_STUN
+						v.pos = G.center_of(g.cell)
+					gators.erase(g)
+					continue
+		# subindo / lá em cima: conta quanto tempo cada um fica em cima; 1 s = pego
+		if g.state == G.GS_RISE or g.state == G.GS_UP:
+			var keep := {}
+			for p in on:
+				keep[p.id] = float(g.contact.get(p.id, 0.0)) + dt
+				if keep[p.id] >= G.GATOR_BITE_HOLD:
+					_gator_bite(g, p)
+					break
+			if g.state != G.GS_BITE_RISE:
+				g.contact = keep
+
+
+func _gator_state(g: Dictionary, st: int) -> void:
+	g.state = st
+	g.t = 0.0
+	if st == G.GS_GROW or st == G.GS_RISE:
+		g.contact = {}
+	_danger_frame = -1
+
+
+func _gator_bite(g: Dictionary, p: Dictionary) -> void:
+	g.victim = p.id
+	p.held = true
+	p.dir = Vector2i.ZERO
+	p.dir2 = Vector2i.ZERO
+	p.pos = G.center_of(g.cell)
+	p.ai_path = []
+	_gator_state(g, G.GS_BITE_RISE)
+	game_event.emit("gator", [p.id, g.cell.x, g.cell.y])
+
+
+func _release_victim(g: Dictionary) -> void:
+	if int(g.victim) != 0 and players.has(g.victim):
+		players[g.victim].held = false
+
+
+## Jogadores vivos em cima da célula (quem está na boca de outro jacaré não conta).
+func _players_on(c: Vector2i) -> Array:
+	var out: Array = []
+	for p in players.values():
+		if p.alive and not p.held and G.cell_of(p.pos) == c:
+			out.append(p)
+	return out
+
+
+func _gator_at(c: Vector2i):
+	for g in gators:
+		if g.cell == c:
+			return g
+	return null
+
+
+## Círculo cheio (ou jacaré fora d'água): bots não pisam.
+func _gator_armed(c: Vector2i) -> bool:
+	var g = _gator_at(c)
+	return g != null and (g.size >= 1.0 or g.state != G.GS_GROW)
+
+
+## Progresso 0..1 dentro do estado atual (o cliente anima a subida/descida por ele).
+func _gator_progress(g: Dictionary) -> float:
+	match int(g.state):
+		G.GS_RISE, G.GS_SINK:
+			return clampf(g.t / G.GATOR_RISE, 0.0, 1.0)
+		G.GS_UP:
+			return clampf(g.t / G.GATOR_UP, 0.0, 1.0)
+		G.GS_BITE_RISE:
+			return clampf(g.t / BITE_UP_T, 0.0, 1.0)
+		G.GS_BITE_SINK:
+			return clampf(g.t / BITE_SINK_T, 0.0, 1.0)
+	return 0.0
+
+
+func _spawn_gator() -> void:
+	if gator_bite_test:
+		for p in players.values():
+			if p.alive and not p.bot and not p.held and p.stun_t <= 0.0 and _gator_at(G.cell_of(p.pos)) == null:
+				gators.append({"cell": G.cell_of(p.pos), "size": 1.0, "state": G.GS_GROW, "t": 0.0,
+					"victim": 0, "contact": {}})
+				return
+	var spawns: Array = G.spawns(mw, mh)
+	var free: Array = []
+	for y in range(1, mh - 1):
+		for x in range(1, mw - 1):
+			var c := Vector2i(x, y)
+			var k := _idx(c)
+			if tiles[k] != G.T_EMPTY or items[k] != G.I_NONE or flames[k] > 0.0:
+				continue
+			if _bomb_at(c) != null or _gator_at(c) != null:
+				continue
+			var ok := true
+			for s in spawns:
+				if absi(s.x - x) + absi(s.y - y) <= 1:
+					ok = false
+					break
+			if ok:
+				for p in players.values():
+					var pc: Vector2i = G.cell_of(p.pos)
+					if p.alive and absi(pc.x - x) + absi(pc.y - y) < 2:
+						ok = false
+						break
+			if ok:
+				free.append(c)
+	if free.is_empty():
+		return
+	var c: Vector2i = free[rng.randi_range(0, free.size() - 1)]
+	gators.append({"cell": c, "size": 0.0, "state": G.GS_GROW, "t": 0.0, "victim": 0, "contact": {}})
+
+
+## Fogo em cima do círculo espanta o jacaré: encolhe (cheio volta a crescer) ou some.
+func _scare_gator(c: Vector2i) -> void:
+	if not flooded:
+		return
+	var g = _gator_at(c)
+	if g == null or int(g.victim) != 0:
+		return
+	g.size -= 0.5
+	if g.size <= 0.0:
+		gators.erase(g)
+		_danger_frame = -1
+		return
+	g.size = minf(g.size, 0.5)
+	_gator_state(g, G.GS_GROW)
+
+
+## Bomba chutada ou arremessada que para/passa num círculo cheio: o jacaré engole.
+func _gator_eat(b: Dictionary) -> void:
+	if not flooded or b.dead or b.fly:
+		return
+	var g = _gator_at(b.cell)
+	if g == null or g.size < 1.0 or int(g.victim) != 0:
+		return
+	if g.state != G.GS_GROW and g.state != G.GS_UP and g.state != G.GS_RISE:
+		return
+	b.dead = true
+	bombs.erase(b)
+	if g.state == G.GS_GROW:
+		_gator_state(g, G.GS_RISE)
+	_danger_frame = -1
+	game_event.emit("gator_eat", [g.cell.x, g.cell.y])
 
 
 # ====================================================================== bots (CPU)
@@ -1170,8 +1398,10 @@ func _rebuild(prev: Dictionary, start: Vector2i, c: Vector2i) -> Array:
 	return path
 
 
-## Outro bot já está lá ou indo para lá.
+## Outro bot já está lá ou indo para lá (ou é um buraco de jacaré: bot não fica parado em cima).
 func _taken(p: Dictionary, c: Vector2i) -> bool:
+	if flooded and _gator_at(c) != null:
+		return true
 	for q in players.values():
 		if q.id == p.id or not q.alive:
 			continue

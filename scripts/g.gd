@@ -14,7 +14,33 @@ const DEFAULT_PORT := 9080
 # versão do protocolo de rede: AUMENTE sempre que mudar RPCs ou o formato do snapshot.
 # Cliente com versão diferente do servidor (aba aberta antes de atualizar) é recusado,
 # em vez de entrar na sala e decodificar o snapshot errado.
-const PROTOCOL := 4
+const PROTOCOL := 5
+
+# ---------------------------------------------------------------- mapa (votado antes da partida)
+const MAP_NORMAL := 0
+const MAP_FLOOD := 1        # escritório alagado: chão azul, gotas e jacarés
+const MAP_MIX := 2          # cada rodada sorteia normal ou alagado
+const MAP_MODE_NAMES := ["NORMAL", "ALAGADO", "OS DOIS"]
+const MAP_MODE_DESCS := ["O escritório de sempre", "Chão inundado e jacarés no piso", "Cada rodada sorteia um dos dois"]
+const VOTE_TIME := 10.0     # segundos de votação depois que o líder clica INICIAR
+
+# ---------------------------------------------------------------- jacarés (mapa alagado)
+const GATOR_SPAWN := 7.0        # um círculo novo a cada N segundos
+const GATOR_SPAWN_SUDDEN := 3.0 # mais frequente na morte súbita
+const GATOR_GROW_IDLE := 0.02   # crescimento sozinho (por segundo; 1.0 = tamanho máximo)
+const GATOR_GROW_WALK := 0.35   # com alguém passando por cima
+const GATOR_GROW_STAND := 0.9   # com alguém parado em cima
+const GATOR_RISE := 0.35        # tempo subindo / descendo
+const GATOR_UP := 1.0           # tempo lá em cima quando não pega ninguém
+const GATOR_BITE_HOLD := 1.0    # ficar isso em cima do círculo cheio = é pego
+const GATOR_STUN := 2.0         # tempo preso depois de ser pego
+# estados do jacaré
+const GS_GROW := 0
+const GS_RISE := 1
+const GS_UP := 2
+const GS_SINK := 3
+const GS_BITE_RISE := 4
+const GS_BITE_SINK := 5
 
 
 ## Versão do jogo: application/config/version no project.godot (aparece na inicialização).

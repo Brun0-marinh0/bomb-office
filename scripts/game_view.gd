@@ -20,6 +20,8 @@ var flames := PackedByteArray()
 var items := PackedByteArray()
 var players: Array = []
 var bombs: Array = []
+var flooded := false  # mapa alagado: chão azul, gotas e jacarés
+var gators: Array = []   # [célula, tamanho 0..1, estado G.GS_*, progresso 0..1, vítima]
 var pdisp := {}      # id -> posição exibida (interpolada)
 var bdisp := {}
 # buffer de interpolação: snapshots [tempo do servidor (s), snapshot] ainda não exibidos
@@ -120,8 +122,11 @@ func _apply(entry: Array) -> void:
 	items = s[3]
 	players = s[4]
 	bombs = s[5]
+	var fl: bool = s[9] if s.size() > 9 else false
+	gators = s[10] if s.size() > 10 else []
 	has_data = true
-	if tiles != _arena_tiles:
+	if tiles != _arena_tiles or fl != flooded:
+		flooded = fl
 		_arena_tiles = tiles
 		arena.queue_redraw()
 
@@ -203,7 +208,7 @@ func _player_frame(e: Array) -> Texture2D:
 	elif (bits & 2048) != 0:
 		anim = "walk_" + _dir_name(int(e[4]), int(e[5]))
 		elapsed = t
-	elif int(e[7]) != 0:
+	elif int(e[7]) != 0 or (bits & 8192) != 0:   # doença da caveira ou preso pelo jacaré
 		anim = "dizzy"
 		elapsed = t
 	else:
@@ -281,8 +286,8 @@ func _draw_static(ci: CanvasItem) -> void:
 	if not has_data or tiles.size() != mw * mh:
 		return
 	var T := float(G.TILE)
-	var floor_a := Sprites.tex("floor")
-	var floor_b := Sprites.tex("floor_alt")
+	var floor_a := Sprites.water_floor("floor") if flooded else Sprites.tex("floor")
+	var floor_b := Sprites.water_floor("floor_alt") if flooded else Sprites.tex("floor_alt")
 	var hard := Sprites.tex("hard")
 	var fallen := Sprites.tex("fallen")
 	var use_wall := Sprites.is_custom("officeWall/wall_plain")
@@ -335,6 +340,10 @@ func _draw() -> void:
 					draw_texture_rect(st, r, false, Color(1.0, 0.45 + 0.3 * sin(t * 40.0), 0.2))
 			elif tt == G.T_EMPTY and items[k] != 0:
 				Sprites.draw_item(self, items[k], r)
+
+	# ---- buracos dos jacarés (no chão, por baixo das bombas e dos jogadores)
+	if flooded:
+		_draw_holes()
 
 	# ---- bombas
 	var btex := Sprites.tex("bomb")
@@ -410,6 +419,8 @@ func _draw() -> void:
 		var center := pos * T
 		var r := Rect2(center - Vector2(T, T) * 0.5, Vector2(T, T))
 		var bits: int = e[6]
+		if e[3] and (bits & 4096) != 0:
+			continue   # na boca do jacaré: desenhado junto com ele (_draw_gators)
 		var col: Color = G.player_color(int(colors.get(id, 0)))
 		if not e[3]:
 			# corpo fica no chão, desbotando depois da animação de morte
@@ -436,7 +447,17 @@ func _draw() -> void:
 			draw_rect(r.grow(-1.0), Color(0.3, 1.0, 0.5, 0.9), false, 2.0)
 		if (bits & 1024) != 0:
 			draw_rect(Rect2(r.position + Vector2(T - 9, 1), Vector2(7, 6)), Color(1.0, 0.35, 0.5))
+		if (bits & 8192) != 0:
+			# preso depois do jacaré: gotinhas girando em cima da cabeça
+			for k in 3:
+				var a := t * 5.0 + TAU * k / 3.0
+				draw_circle(center + Vector2(cos(a) * 9.0, -15.0 + sin(a) * 3.0), 2.0, Color(0.6, 0.85, 1.0, 0.95))
 		tags.append([id, Vector2(center.x, r.position.y - 3), col])
+
+	# ---- jacarés saindo da água (por cima dos jogadores que estão perto) e gotas caindo
+	if flooded:
+		_draw_gators()
+		_draw_rain()
 
 	# ---- nomes: desenhados depois de todos os corpos e empilhados quando dois jogadores
 	# estão na mesma casa (senão um nome cobre o outro e parece que alguém sumiu)
@@ -468,3 +489,113 @@ func _draw() -> void:
 	if my_tag != null:
 		var tip: Vector2 = my_tag[0] + Vector2(0, -11)
 		draw_colored_polygon(PackedVector2Array([tip, tip + Vector2(-5, -6), tip + Vector2(5, -6)]), my_tag[1])
+
+
+# =================================================================== mapa alagado
+const GATOR_H := 52.0       # altura do jacaré na tela (largura 32): sprite quadrado estica para parecer grande
+const RAIN_DROPS := 70
+const RAIN_FALL := 0.9      # segundos caindo; depois 0,3 s de respingo
+const RAIN_SPLASH := 0.3
+
+
+func _gator_center(g: Array) -> Vector2:
+	var k: int = g[0]
+	return Vector2((k % mw) + 0.5, (k / mw) + 0.5) * float(G.TILE)
+
+
+## Quanto do jacaré está fora d'água (0..1) e quanto o jogador na boca foi levantado.
+func _gator_rise(g: Array) -> float:
+	var prog: float = g[3]
+	match int(g[2]):
+		G.GS_RISE:
+			return prog
+		G.GS_UP, G.GS_BITE_RISE:
+			return 1.0
+		G.GS_SINK, G.GS_BITE_SINK:
+			return 1.0 - prog
+	return 0.0
+
+
+## Círculo escuro no chão: cresce até 32x32; cheio, a borda pulsa (jacaré armado).
+func _draw_holes() -> void:
+	for g in gators:
+		var c := _gator_center(g)
+		var size: float = g[1]
+		var radius := lerpf(3.0, 15.5, size)
+		draw_circle(c, radius, Color(0.0, 0.03, 0.08, 0.45 + 0.15 * size))
+		if size >= 0.999 or int(g[2]) != G.GS_GROW:
+			var a := 0.45 + 0.35 * sin(t * 6.0)
+			draw_arc(c, radius, 0.0, TAU, 28, Color(0.0, 0.0, 0.0, a), 2.0)
+			# bolhas subindo: sinal de que tem jacaré embaixo
+			for k in 2:
+				var ph := fposmod(t * 0.9 + k * 0.5 + float(g[0]) * 0.37, 1.0)
+				draw_arc(c + Vector2((k * 2 - 1) * 5.0, 2.0 - ph * 4.0), 1.5 + ph * 1.5, 0.0, TAU, 10,
+					Color(0.7, 0.9, 1.0, 0.7 * (1.0 - ph)), 1.0)
+
+
+## Jacaré saindo do buraco: só aparece a parte acima da linha d'água (máscara), com o
+## jogador pego na boca subindo e descendo junto.
+func _draw_gators() -> void:
+	var frames: Array = Sprites.seq("Alligator/alligator_")
+	if frames.is_empty():
+		return
+	var T := float(G.TILE)
+	for g in gators:
+		var rise := _gator_rise(g)
+		if rise <= 0.001:
+			continue
+		var c := _gator_center(g)
+		var water := c.y + 6.0          # linha d'água (pé do jacaré)
+		var tex: Texture2D = frames[int(t * 6.0 + float(g[0])) % frames.size()]
+		var ts := tex.get_size()
+		var gh := GATOR_H if ts.y <= ts.x else T * ts.y / ts.x
+		var vis := gh * rise
+		# parte de cima da textura, com o pé na linha d'água
+		draw_texture_rect_region(tex, Rect2(c.x - T * 0.5, water - vis, T, vis),
+			Rect2(0, 0, ts.x, ts.y * rise))
+		# jogador na boca (sprite de morte com a cor dele), cortado pela mesma linha d'água
+		var victim: int = g[4]
+		if victim != 0:
+			var death: Array = Sprites.frames("death")
+			var vt: Texture2D = death[mini(3, death.size() - 1)] if not death.is_empty() else Sprites.tex("player")
+			var lift := 0.0
+			if int(g[2]) == G.GS_BITE_RISE:
+				lift = float(g[3]) * 8.0
+			elif int(g[2]) == G.GS_BITE_SINK:
+				lift = 8.0
+			var vs := 24.0
+			var top := water - vis - vs * 0.45 - lift
+			var shown := clampf((water - top) / vs, 0.0, 1.0)
+			if shown > 0.0:
+				var col: Color = G.player_color(int(colors.get(victim, 0)))
+				var vsz := vt.get_size()
+				draw_texture_rect_region(vt, Rect2(c.x - vs * 0.5, top, vs, vs * shown),
+					Rect2(0, 0, vsz.x, vsz.y * shown), col)
+		# borda da água na frente (esconde o "corte" do sprite)
+		var rim := PackedVector2Array()
+		for i in 13:
+			var a := PI * i / 12.0
+			rim.append(Vector2(c.x + cos(a) * 15.0, water + sin(a) * 5.0))
+		draw_colored_polygon(rim, Color(0.02, 0.08, 0.16, 0.75))
+		draw_arc(Vector2(c.x, water), 15.0, PI, TAU, 16, Color(0.75, 0.9, 1.0, 0.5), 1.0)
+
+
+## Gotas caindo na diagonal por toda a arena, cada uma terminando num respingo no chão.
+## Sem estado: a posição vem do índice da gota e do tempo.
+func _draw_rain() -> void:
+	var T := float(G.TILE)
+	var w := mw * T
+	var h := mh * T
+	var cycle := RAIN_FALL + RAIN_SPLASH
+	for i in RAIN_DROPS:
+		var seed_a := fposmod(sin(i * 12.9898) * 43758.5453, 1.0)
+		var seed_b := fposmod(sin(i * 78.233) * 12345.678, 1.0)
+		var ph := fposmod(t / cycle + seed_a, 1.0) * cycle
+		var land := Vector2(seed_b * w, fposmod(seed_a * 7.31 + floorf(t / cycle + seed_a) * 0.618, 1.0) * h)
+		if ph < RAIN_FALL:
+			var f := ph / RAIN_FALL
+			var p := land + Vector2(28.0, -110.0) * (1.0 - f)
+			draw_line(p, p + Vector2(-2.5, 9.0), Color(0.8, 0.92, 1.0, 0.75), 1.5)
+		else:
+			var s := (ph - RAIN_FALL) / RAIN_SPLASH
+			draw_arc(land + Vector2(0, 7), 1.5 + s * 5.0, 0.0, TAU, 12, Color(0.78, 0.9, 1.0, 0.6 * (1.0 - s)), 1.0)

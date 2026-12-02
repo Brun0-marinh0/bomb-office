@@ -11,6 +11,9 @@ extends Node
 ##   --test-bots=4            partida só de bots, para testar (sai ao final)
 ##   --autojoin=ws://host:porta --name=Fulano --autostart --addbots=2   (testes)
 ##   --room=Nome --room-pass=x   (testes: com --autojoin, entra na sala ou cria se não existir)
+##   --map-vote=0|1|2         (testes: cliente vota sozinho no mapa; com --autostart vota 0 se não tiver)
+##   --map=0|1|2              (testes: mapa do --test-bots — normal, alagado, os dois)
+##   --gator-speed=4 --gator-bite-test   (testes no servidor: jacarés mais rápidos / embaixo do humano)
 
 const G = preload("res://scripts/g.gd")
 const Room = preload("res://scripts/room.gd")
@@ -29,6 +32,7 @@ const ItemToggle = preload("res://scripts/item_toggle.gd")
 const HudItemList = preload("res://scripts/item_list.gd")
 const WinnerDisplay = preload("res://scripts/winner_display.gd")
 const ResultsPanel = preload("res://scripts/results_panel.gd")
+const MapVotePanel = preload("res://scripts/map_vote_panel.gd")
 const PlayerChip = preload("res://scripts/player_chip.gd")
 const WINNER_MSG_MAX := 20
 const LOBBY_ROW_H := 30
@@ -59,6 +63,7 @@ var cl_cfg_wins := 3
 var _round_start_ms := 0    # quando a rodada atual libera (fim do 3-2-1), para o respiro de input
 var _countdown_token := 0
 var results: Control        # tela de resultado da partida (scripts/results_panel.gd)
+var map_vote: Control       # votação do mapa antes da partida (scripts/map_vote_panel.gd)
 var cl_votes: Array = []
 var _was_connected := false  # para não mostrar "conexão caiu" sem ter conectado
 var cl_blocked_items := 0     # itens bloqueados pelo líder (bits 1 << item)
@@ -247,6 +252,7 @@ func _start_dedicated() -> void:
 		r.test_mode = true
 		r.sim_speed = maxi(1, int(args.get("speed", "4")))
 		r.cfg_wins = maxi(1, int(args.get("wins", "2")))
+		r.map_mode = clampi(int(args.get("map", "0")), 0, 2)   # teste: --map=1 alagado, 2 os dois
 		for i in clampi(int(args["test-bots"]), 1, G.MAX_PLAYERS):
 			r.add_bot()
 		r.start_match()
@@ -569,6 +575,13 @@ func rpc_start() -> void:
 
 
 @rpc("any_peer", "reliable")
+func rpc_vote_map(opt: int) -> void:
+	var r: Node = _room_of(_sender()) if Net.is_server else null
+	if r != null:
+		r.vote_map(_sender(), opt)
+
+
+@rpc("any_peer", "reliable")
 func rpc_winner_msg(text: String) -> void:
 	var r: Node = _room_of(_sender()) if Net.is_server else null
 	if r != null:
@@ -631,7 +644,9 @@ func rpc_lobby(list: Array, leader: int, st: String, w: int, t: int, share: Stri
 	cl_blocked_items = blocked
 	cl_state = st
 	view.set_roster(list)
-	if st == "lobby":
+	if st != "vote" and map_vote.visible:
+		map_vote.close()
+	if st == "lobby" or st == "vote":   # votação do mapa fica por cima da sala de espera
 		_show("lobby")
 	elif screen != "game":
 		_show("game")
@@ -644,6 +659,25 @@ func rpc_lobby(list: Array, leader: int, st: String, w: int, t: int, share: Stri
 		for i in int(args.get("addbots", "0")):
 			_to_server(&"rpc_bots", [true])
 		_to_server(&"rpc_start", [])
+
+
+## Votação do mapa aberta pelo servidor (líder clicou INICIAR).
+@rpc("authority", "reliable")
+func rpc_map_vote_open(secs: float) -> void:
+	if Net.is_dedicated or view == null or _leaving:
+		return
+	map_vote.open(secs)
+	if args.has("map-vote") or args.has("autostart"):   # teste: vota sozinho
+		_to_server(&"rpc_vote_map", [clampi(int(args.get("map-vote", "0")), 0, 2)])
+
+
+@rpc("authority", "reliable")
+func rpc_map_votes(counts: Array, votes: Dictionary, needed: int) -> void:
+	if Net.is_dedicated or view == null or _leaving:
+		return
+	if not map_vote.visible and cl_state == "vote":
+		map_vote.open(G.VOTE_TIME)   # entrou na sala durante a votação
+	map_vote.set_votes(counts, votes, needed, my_id)
 
 
 ## Lista de salas (só chega para quem está fora de sala).
@@ -715,6 +749,7 @@ func rpc_round_start(n: int, ids: Array, w: Dictionary, countdown: float) -> voi
 	cl_wins = w
 	cl_state = "round"
 	results.visible = false
+	map_vote.close()
 	_round_start_ms = Time.get_ticks_msec() + int(countdown * 1000.0)
 	cl_map = [PackedByteArray(), PackedByteArray(), 0, 0]
 	view.reset()
@@ -801,6 +836,9 @@ func rpc_event(kind: String, data: Array) -> void:
 			if data[0] == my_id:
 				hud_items.lose("heart")
 				_show_overlay("CORAÇÃO USADO!\nVocê sobreviveu à explosão", 1.2)
+		"gator":
+			if data[0] == my_id:
+				_show_overlay("PEGO PELO JACARÉ!", 1.4)
 
 
 @rpc("authority", "reliable")
@@ -955,6 +993,8 @@ func _reset_room_state() -> void:
 	cl_players = []
 	cl_roster = []
 	chip_ids = []
+	if map_vote != null:
+		map_vote.close()
 	cl_leader = 0
 	cl_room_name = ""
 	cl_room_code = ""
@@ -1890,6 +1930,9 @@ func _build_overlay() -> void:
 	results.lobby_pressed.connect(func(): _to_server(&"rpc_results_lobby"))
 	results.leave_pressed.connect(_on_leave_room_pressed)
 	results.message_sent.connect(func(t: String): _to_server(&"rpc_winner_msg", [t]))
+	map_vote = MapVotePanel.new()
+	ui.add_child(map_vote)
+	map_vote.voted.connect(func(opt: int): _to_server(&"rpc_vote_map", [opt]))
 
 
 func _show(which: String) -> void:

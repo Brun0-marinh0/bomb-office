@@ -57,6 +57,15 @@ na arena e na legenda de itens da sala de espera.
 | `item_heart.png` | Coração |
 | `item_skull.png` | Caveira |
 
+## Mapa alagado
+
+| Arquivo | O que é |
+|---|---|
+| `Alligator/alligator_01.png`, `_02.png`... | Jacaré saindo do buraco (alterna os quadros). Desenhado com 32 de largura; se o PNG for quadrado, estica para 52 de altura (parece grande); se for mais alto, mantém a proporção. A parte de cima do sprite aparece primeiro ao subir |
+| `floor_water.png` / `floor_water_alt.png` | Chão alagado (opcional). Sem eles, o jogo pega o chão normal e troca o verde por azul |
+
+O jogador pego usa um quadro de `player/death/` na boca do jacaré.
+
 ## Bloco destrutível animado — `deskOffice/deskOffice_01.png ... deskOffice_14.png`
 
 Quando a pasta existe, a mesa substitui o `soft.png` e toca em loop (velocidade em `SOFT_FPS`,

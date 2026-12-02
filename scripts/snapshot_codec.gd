@@ -9,13 +9,14 @@ extends RefCounted
 ##   jogador (~19 B), bomba (~13 B)
 ##
 ## decode() devolve o mesmo Array de sempre para o resto do jogo:
-##   [time_left, tiles, flames, items, players, bombs, sudden, largura, altura]
+##   [time_left, tiles, flames, items, players, bombs, sudden, largura, altura, alagado, jacarés]
 
 const G = preload("res://scripts/g.gd")
 
 const F_SUDDEN := 1
 const F_MAP := 2
 const F_FIRE := 4
+const F_FLOOD := 8       # rodada no mapa alagado
 const POS_OFFSET := 4.0      # posições podem passar um pouco da borda (arremesso que dá a volta)
 const POS_SCALE := 256.0
 
@@ -32,6 +33,8 @@ static func encode(ms: int, s: Array, with_map: bool) -> PackedByteArray:
 		flags |= F_MAP
 	if has_fire:
 		flags |= F_FIRE
+	if s.size() > 9 and s[9]:
+		flags |= F_FLOOD
 	b.put_u32(ms)
 	b.put_float(float(s[0]))
 	b.put_u8(flags)
@@ -68,6 +71,15 @@ static func encode(ms: int, s: Array, with_map: bool) -> PackedByteArray:
 		b.put_u8(clampi(int(round(float(e[3]) * 100.0)), 0, 255))
 		b.put_u8(int(e[4]))
 		b.put_u8(clampi(int(round(float(e[5]) * 255.0)), 0, 255))
+	# jacarés (mapa alagado): [célula, tamanho, estado, progresso, vítima]
+	var gl: Array = s[10] if s.size() > 10 else []
+	b.put_u8(gl.size())
+	for g in gl:
+		b.put_u16(int(g[0]))
+		b.put_u8(clampi(int(round(float(g[1]) * 255.0)), 0, 255))
+		b.put_u8(int(g[2]))
+		b.put_u8(clampi(int(round(float(g[3]) * 255.0)), 0, 255))
+		b.put_32(int(g[4]))
 	return b.data_array
 
 
@@ -126,7 +138,16 @@ static func decode(data: PackedByteArray, map: Array) -> Array:
 		var kind := b.get_u8()
 		var frac := b.get_u8() / 255.0
 		bl.append([id, x, y, z, kind, frac])
-	return [ms, [time_left, map[0], fl, map[1], pl, bl, (flags & F_SUDDEN) != 0, map[2], map[3]]]
+	var gl: Array = []
+	for i in b.get_u8():
+		var cell := b.get_u16()
+		var gsize := b.get_u8() / 255.0
+		var state := b.get_u8()
+		var prog := b.get_u8() / 255.0
+		var victim := b.get_32()
+		gl.append([cell, gsize, state, prog, victim])
+	return [ms, [time_left, map[0], fl, map[1], pl, bl, (flags & F_SUDDEN) != 0, map[2], map[3],
+		(flags & F_FLOOD) != 0, gl]]
 
 
 static func _fx(v) -> int:
