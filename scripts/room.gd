@@ -24,7 +24,10 @@ var wins := {}
 var cfg_wins := 3
 var cfg_time := 180
 var blocked_items := 0      # bits (1 << item) dos itens que o líder bloqueou nesta sala
-var state := "lobby"       # lobby | round | round_end | match_end
+var state := "lobby"       # lobby | vote | round | round_end | match_end
+var map_mode := G.MAP_NORMAL   # escolhido na votação (G.MAP_*); revanche usa o mesmo
+var map_votes := {}        # id -> opção votada (G.MAP_*)
+var _vote_no := 0          # invalida o timer da votação se ela já acabou
 var roster: Array = []
 var sim: Node = null
 var round_no := 0
@@ -95,6 +98,8 @@ func join(id: int, pname: String) -> bool:
 	wins[id] = 0
 	log_line("%s entrou (id %d) — %d na sala" % [lobby[id].name, id, order.size()])
 	push_lobby()
+	if state == "vote":
+		_push_map_votes()   # quem entrou durante a votação também vota
 	changed.emit()
 	return true
 
@@ -111,6 +116,7 @@ func remove_member(id: int) -> void:
 	if state == "round":
 		sim.remove_player(id)
 	rematch_votes.erase(id)
+	map_votes.erase(id)
 	if not test_mode and _humans(order) == 0:
 		emptied.emit()
 		return
@@ -123,6 +129,9 @@ func remove_member(id: int) -> void:
 		if state == "match_end":
 			_push_votes()
 			_check_rematch()   # quem saiu era o único que faltava votar
+		elif state == "vote":
+			_push_map_votes()
+			_check_vote_done()
 	changed.emit()
 
 
@@ -256,7 +265,78 @@ func bots(sender: int, add: bool) -> void:
 
 func start(sender: int) -> void:
 	if sender == leader() and state == "lobby" and order.size() >= 1:
-		start_match()
+		_open_vote()
+
+
+# =================================================================== votação do mapa
+## Líder clicou INICIAR: todos os humanos votam no mapa (G.VOTE_TIME segundos, ou até todos votarem).
+func _open_vote() -> void:
+	state = "vote"
+	map_votes.clear()
+	_vote_no += 1
+	var vn := _vote_no
+	log_line("votação do mapa aberta")
+	push_lobby()
+	send_all(&"rpc_map_vote_open", [G.VOTE_TIME])
+	_push_map_votes()
+	changed.emit()
+	await get_tree().create_timer(G.VOTE_TIME).timeout
+	if state == "vote" and vn == _vote_no and not closed and is_inside_tree():
+		_finish_vote()
+
+
+func vote_map(sender: int, opt: int) -> void:
+	if state != "vote" or not lobby.has(sender) or lobby[sender].bot:
+		return
+	if opt < G.MAP_NORMAL or opt > G.MAP_MIX:
+		return
+	map_votes[sender] = opt
+	log_line("%s votou no mapa %s" % [lobby[sender].name, G.MAP_MODE_NAMES[opt]])
+	_push_map_votes()
+	_check_vote_done()
+
+
+func _check_vote_done() -> void:
+	if state != "vote":
+		return
+	var humans := _humans_ids()
+	if humans.is_empty():
+		return
+	for id in humans:
+		if not map_votes.has(id):
+			return
+	_finish_vote()
+
+
+func _push_map_votes() -> void:
+	var counts := [0, 0, 0]
+	for id in map_votes:
+		if lobby.has(id):
+			counts[int(map_votes[id])] += 1
+	send_all(&"rpc_map_votes", [counts, map_votes.duplicate(), _humans_ids().size()])
+
+
+## Mais votado vence; empate = voto do líder (se ele votou numa das empatadas); ninguém votou = Normal.
+func _finish_vote() -> void:
+	_vote_no += 1
+	var counts := [0, 0, 0]
+	for id in map_votes:
+		if lobby.has(id):
+			counts[int(map_votes[id])] += 1
+	var best: int = counts.max()
+	var mode := G.MAP_NORMAL
+	if best > 0:
+		var tied: Array = []
+		for i in counts.size():
+			if counts[i] == best:
+				tied.append(i)
+		mode = tied[0]
+		var lv = map_votes.get(leader(), -1)
+		if tied.size() > 1 and tied.has(lv):
+			mode = lv
+	map_mode = mode
+	log_line("mapa escolhido: %s (votos %s)" % [G.MAP_MODE_NAMES[mode], str(counts)])
+	start_match()
 
 
 func abort(sender: int) -> void:
@@ -340,7 +420,10 @@ func _start_round() -> void:
 			"difficulty": int(lobby[id].get("difficulty", 1))})
 	entries.shuffle()
 	sim.blocked_items = blocked_items
-	sim.start_round(entries, float(cfg_time))
+	var flood := map_mode == G.MAP_FLOOD or (map_mode == G.MAP_MIX and randf() < 0.5)
+	sim.gator_speed = maxf(0.1, float(main.args.get("gator-speed", "1")))   # teste
+	sim.gator_bite_test = main.args.has("gator-bite-test")   # teste
+	sim.start_round(entries, float(cfg_time), flood)
 	state = "round"
 	# contagem 3-2-1: o mapa aparece, mas a simulação só anda depois dela
 	_round_at_ms = server_ms + G.COUNTDOWN * 1000.0 / sim_speed
@@ -514,5 +597,9 @@ func _on_sim_event(kind: String, data: Array) -> void:
 	if test_mode:
 		if kind == "death" and lobby.has(data[0]):
 			print("[teste]   %s morreu (faltando %ds)" % [lobby[data[0]].name, int(sim.time_left)])
+		elif kind == "gator" and lobby.has(data[0]):
+			print("[teste]   jacaré pegou %s (faltando %ds)" % [lobby[data[0]].name, int(sim.time_left)])
+		elif kind == "gator_eat":
+			print("[teste]   jacaré engoliu uma bomba em %d,%d" % [data[0], data[1]])
 		return
 	send_all(&"rpc_event", [kind, data])

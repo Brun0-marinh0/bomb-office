@@ -149,6 +149,13 @@ numa VPS com TLS (`--cert=fullchain.pem --key=privkey.pem` ativa `wss://`). O li
 
 - Arena com pilares indestrutíveis e blocos destrutíveis aleatórios; cada jogador começa num canto ou no meio de um lado (até 8).
   O tamanho muda a cada rodada com a quantidade de jogadores (bots contam): 1–2 → 13x11, 3–4 → 17x13, 5–6 → 19x15, 7–8 → 21x17 (`MAP_SIZES` em `scripts/g.gd`).
+- **Votação do mapa:** quando o líder clica INICIAR, todos da sala votam em 10 s (acaba antes se todos votarem):
+  **Normal**, **Alagado** ou **Os dois** (cada rodada sorteia um dos dois). Empate = vale o voto do líder;
+  ninguém votou = Normal. A revanche usa o mesmo mapa.
+- **Mapa Alagado:** chão de água, chuva e jacarés (detalhes em [Mapas](#mapas)).
+- **Começo da rodada:** contagem 3-2-1 grande, na fonte do título, com glitch na troca de cada número e "VAI!";
+  depois aparece o cartão da rodada com o número dela e o seu personagem na sua cor ("VOCÊ É / BLOCO AZUL").
+  Quem está só assistindo vê "ASSISTINDO".
 - Quem entra na sala com a partida em andamento assiste a rodada atual (aparece em "ENTRARAM:", ao lado da arena) e joga a partir da próxima rodada, com 0 vitórias.
 - Bomba explode em cruz após 2,5 s; o fogo para no primeiro bloco destrutível (e o destrói), destrói itens e detona outras bombas em cadeia.
 - Começa com 1 bomba e fogo 2. Não dá para atravessar bombas (exceto a que você acabou de soltar).
@@ -158,6 +165,30 @@ numa VPS com TLS (`--cert=fullchain.pem --key=privkey.pem` ativa `wss://`). O li
 - No modal de vitória aparece o vencedor comemorando. Se for um jogador (não bot), ele pode escrever uma
   mensagem de até 20 caracteres (Enter), que aparece para todos acima do personagem, em maiúsculas, com onda e arco-íris.
 - O líder do lobby (primeiro a entrar) escolhe vitórias, tempo da rodada, adiciona bots e inicia/encerra a partida.
+
+### Mapas
+
+| | Mapa | Como é |
+|---|---|---|
+| | **Normal** | escritório com pilares e mesas com computador (destrutíveis) |
+| <img src="assets/sprites/water/water_01.png" width="32"> <img src="assets/sprites/Alligator/alligator_01.png" width="32"> | **Alagado** | o escritório inundou: água animada, chuva e jacarés escondidos |
+| | **Os dois** | cada rodada sorteia Normal ou Alagado |
+
+O mapa é escolhido por votação antes da partida (veja [Regras](#regras)).
+
+**Como funciona o Alagado:**
+
+- O chão vira água animada. Os pés dos jogadores e as bombas ficam dentro d'água, com uma ondinha em volta
+  que abre anéis quando eles se mexem.
+- **Círculos azul-escuros** aparecem no chão e crescem sozinhos: devagar com ninguém em cima, mais rápido com
+  alguém passando por cima e mais rápido ainda com alguém parado em cima.
+- Com o círculo **cheio**, quem pisa nele é pego **na hora** pelo jacaré (não dá para passar correndo): afunda
+  junto, some por um instante e volta **preso por 2 s**, tonto.
+- **Explosão** em cima do círculo espanta o jacaré (o círculo encolhe ou some).
+- **Bomba chutada ou arremessada** num círculo cheio é engolida pelo jacaré.
+- Na **morte súbita** aparecem mais círculos.
+- Os bots desviam dos círculos cheios e dos jacarés.
+- Ajustes em `scripts/g.gd` (`GATOR_*`).
 
 ### Salas
 
@@ -171,23 +202,25 @@ numa VPS com TLS (`--cert=fullchain.pem --key=privkey.pem` ativa `wss://`). O li
 
 ### Itens
 
-| Sigla | Item | Efeito |
-|---|---|---|
-| B+ | Bomba +1 | +1 bomba simultânea (máx. 10) |
-| F+ | Fogo +1 | +1 de alcance (máx. 10) |
-| FM | Fogo Máximo | alcance máximo |
-| S+ | Patins | mais velocidade |
-| CH | Chute | andar contra uma bomba a chuta até bater em algo |
-| LV | Luva | AÇÃO arremessa a bomba à frente 3 casas (quica e dá a volta na arena) |
-| RC | Controle Remoto | bombas só explodem com AÇÃO (exclusivo com Perfurante) |
-| PF | Bomba Perfurante | fogo atravessa blocos destrutíveis |
-| LN | Bomba em Linha | BOMBA em cima de uma bomba solta todas em linha |
-| SB | Super Bomba | a primeira bomba tem alcance máximo |
-| AP | Atravessa Paredes | passa por blocos destrutíveis |
-| AB | Atravessa Bombas | passa por cima de bombas |
-| CL | Colete | invencível por 10 s |
-| CR | Coração | aguenta uma explosão |
-| :( | Caveira | doença por 15 s, contagiosa: lentidão, hiper velocidade, diarreia de bombas, não solta bombas, fogo fraco, controles invertidos ou pavio curto |
+Os ícones também aparecem em "SEUS ITENS", ao lado da arena. Sem o PNG, o item é desenhado com a sigla.
+
+| Ícone | Sigla | Item | Efeito |
+|---|---|---|---|
+| <img src="assets/sprites/items/item_bomb_up.png" width="32"> | B+ | Bomba +1 | +1 bomba simultânea (máx. 10) |
+| <img src="assets/sprites/items/item_fire_up.png" width="32"> | F+ | Fogo +1 | +1 de alcance (máx. 10) |
+| <img src="assets/sprites/items/item_full_fire.png" width="32"> | FM | Fogo Máximo | alcance máximo |
+| <img src="assets/sprites/items/item_speed_up.png" width="32"> | S+ | Patins | mais velocidade |
+| <img src="assets/sprites/items/item_kick.png" width="32"> | CH | Chute | andar contra uma bomba a chuta até bater em algo |
+| <img src="assets/sprites/items/item_punch.png" width="32"> | LV | Luva | AÇÃO arremessa a bomba à frente 3 casas (quica e dá a volta na arena) |
+| <img src="assets/sprites/items/item_remote.png" width="32"> | RC | Controle Remoto | bombas só explodem com AÇÃO (exclusivo com Perfurante) |
+| <img src="assets/sprites/items/item_pierce.png" width="32"> | PF | Bomba Perfurante | fogo atravessa blocos destrutíveis |
+| <img src="assets/sprites/items/item_line.png" width="32"> | LN | Bomba em Linha | BOMBA em cima de uma bomba solta todas em linha |
+| <img src="assets/sprites/items/item_power.png" width="32"> | SB | Super Bomba | a primeira bomba tem alcance máximo |
+| <img src="assets/sprites/items/item_wall_pass.png" width="32"> | AP | Atravessa Paredes | passa por blocos destrutíveis |
+| <img src="assets/sprites/items/item_bomb_pass.png" width="32"> | AB | Atravessa Bombas | passa por cima de bombas |
+| <img src="assets/sprites/items/item_vest.png" width="32"> | CL | Colete | invencível por 10 s |
+| <img src="assets/sprites/items/item_heart.png" width="32"> | CR | Coração | aguenta uma explosão |
+| <img src="assets/sprites/items/item_skull.png" width="32"> | :( | Caveira | doença por 15 s, contagiosa: lentidão, hiper velocidade, diarreia de bombas, não solta bombas, fogo fraco, controles invertidos ou pavio curto |
 
 ## Estrutura
 
@@ -198,6 +231,8 @@ scripts/room.gd           uma sala no servidor: lobby, placar, rodadas e a simul
 scripts/server_game.gd    simulação autoritativa + IA dos bots
 scripts/game_view.gd      desenho da arena (buffer de interpolação dos snapshots)
 scripts/snapshot_codec.gd snapshot compacto em bytes (servidor -> clientes)
+scripts/countdown_display.gd  contagem 3-2-1 com glitch + cartão da rodada
+scripts/map_vote_panel.gd painel da votação do mapa
 scripts/cctv.gd           câmera de vigilância em todas as telas (OSD + filtro shaders/cctv.gdshader)
 scripts/menu_style.gd     visual dos menus: mosaico de câmeras, botões de DVR, fonte VT323
 scripts/web_audio.gd      música em streaming e efeitos pela Web Audio API (navegador)
