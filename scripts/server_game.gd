@@ -38,7 +38,7 @@ var mh := G.H
 var sudden_step := G.SUDDEN_STEP   # mapa maior: blocos caem mais rápido para fechar no mesmo tempo
 # mapa alagado: círculos no chão que viram jacarés (veja _update_gators)
 var flooded := false
-var gators: Array = []      # {cell, size 0..1, state G.GS_*, t, victim, contact {id: s}}
+var gators: Array = []      # {cell, size 0..1, state G.GS_*, t, victim}
 var _gator_timer := 0.0
 var gator_speed := 1.0      # teste (--gator-speed): acelera o aparecimento e o crescimento dos círculos
 var gator_bite_test := false   # teste (--gator-bite-test): círculo cheio embaixo de um humano
@@ -115,9 +115,8 @@ func _new_player(r: Dictionary, spawn: Vector2i) -> Dictionary:
 func _build_map(spawns: Array) -> void:
 	var safe := {}
 	for s in spawns:
-		safe[s] = true
-		for d in G.DIRS:
-			safe[s + d] = true
+		for c in G.spawn_safe_cells(s, mw, mh):
+			safe[c] = true
 	var total := 0
 	for i in range(1, G.ITEM_COUNT):
 		if not _is_blocked(i):
@@ -900,8 +899,8 @@ func _bits(p: Dictionary) -> int:
 
 # ====================================================================== jacarés (mapa alagado)
 ## Círculo escuro no chão que cresce quando alguém pisa (mais rápido parado) e sozinho, devagar.
-## Cheio (size 1) = jacaré armado: quem pisa faz ele subir; quem fica GATOR_BITE_HOLD em cima
-## é pego, afunda junto e volta preso por GATOR_STUN. Fogo espanta; bomba chutada/arremessada
+## Cheio (size 1) = jacaré armado: quem pisa é pego na hora (não dá para passar correndo),
+## afunda junto e volta preso por GATOR_STUN. Fogo espanta; bomba chutada/arremessada
 ## num círculo cheio é engolida.
 const BITE_UP_T := G.GATOR_RISE * 1.5     # subindo com o jogador na boca
 const BITE_SINK_T := G.GATOR_RISE * 2.0   # descendo com ele
@@ -924,12 +923,12 @@ func _update_gators(dt: float) -> void:
 						grow += G.GATOR_GROW_WALK if p.moving else G.GATOR_GROW_STAND
 					g.size = minf(1.0, g.size + grow * dt * gator_speed)
 				elif not on.is_empty():
-					_gator_state(g, G.GS_RISE)
+					_gator_bite(g, on[0])   # cheio: pegou na hora, não dá para passar correndo
 			G.GS_RISE:
 				if g.t >= G.GATOR_RISE:
 					_gator_state(g, G.GS_UP)
 			G.GS_UP:
-				if g.t >= G.GATOR_UP and on.is_empty():
+				if g.t >= G.GATOR_UP:
 					_gator_state(g, G.GS_SINK)
 			G.GS_SINK:
 				if g.t >= G.GATOR_RISE:
@@ -947,23 +946,14 @@ func _update_gators(dt: float) -> void:
 						v.pos = G.center_of(g.cell)
 					gators.erase(g)
 					continue
-		# subindo / lá em cima: conta quanto tempo cada um fica em cima; 1 s = pego
-		if g.state == G.GS_RISE or g.state == G.GS_UP:
-			var keep := {}
-			for p in on:
-				keep[p.id] = float(g.contact.get(p.id, 0.0)) + dt
-				if keep[p.id] >= G.GATOR_BITE_HOLD:
-					_gator_bite(g, p)
-					break
-			if g.state != G.GS_BITE_RISE:
-				g.contact = keep
+		# jacaré fora d'água (engolindo uma bomba): quem pisa também é pego na hora
+		if (g.state == G.GS_RISE or g.state == G.GS_UP or g.state == G.GS_SINK) and not on.is_empty():
+			_gator_bite(g, on[0])
 
 
 func _gator_state(g: Dictionary, st: int) -> void:
 	g.state = st
 	g.t = 0.0
-	if st == G.GS_GROW or st == G.GS_RISE:
-		g.contact = {}
 	_danger_frame = -1
 
 
@@ -1024,7 +1014,7 @@ func _spawn_gator() -> void:
 		for p in players.values():
 			if p.alive and not p.bot and not p.held and p.stun_t <= 0.0 and _gator_at(G.cell_of(p.pos)) == null:
 				gators.append({"cell": G.cell_of(p.pos), "size": 1.0, "state": G.GS_GROW, "t": 0.0,
-					"victim": 0, "contact": {}})
+					"victim": 0})
 				return
 	var spawns: Array = G.spawns(mw, mh)
 	var free: Array = []
@@ -1052,7 +1042,7 @@ func _spawn_gator() -> void:
 	if free.is_empty():
 		return
 	var c: Vector2i = free[rng.randi_range(0, free.size() - 1)]
-	gators.append({"cell": c, "size": 0.0, "state": G.GS_GROW, "t": 0.0, "victim": 0, "contact": {}})
+	gators.append({"cell": c, "size": 0.0, "state": G.GS_GROW, "t": 0.0, "victim": 0})
 
 
 ## Fogo em cima do círculo espanta o jacaré: encolhe (cheio volta a crescer) ou some.

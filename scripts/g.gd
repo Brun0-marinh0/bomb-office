@@ -31,8 +31,7 @@ const GATOR_GROW_IDLE := 0.02   # crescimento sozinho (por segundo; 1.0 = tamanh
 const GATOR_GROW_WALK := 0.35   # com alguém passando por cima
 const GATOR_GROW_STAND := 0.9   # com alguém parado em cima
 const GATOR_RISE := 0.35        # tempo subindo / descendo
-const GATOR_UP := 1.0           # tempo lá em cima quando não pega ninguém
-const GATOR_BITE_HOLD := 1.0    # ficar isso em cima do círculo cheio = é pego
+const GATOR_UP := 1.0           # tempo lá em cima engolindo uma bomba
 const GATOR_STUN := 2.0         # tempo preso depois de ser pego
 # estados do jacaré
 const GS_GROW := 0
@@ -185,11 +184,34 @@ static func map_size(players: int) -> Vector2i:
 
 
 ## Pontos de nascimento num mapa w x h: 4 cantos primeiro, depois o meio de cada lado.
+## O "meio" fica sempre numa coluna/linha ímpar: numa par há um pilar logo atrás do jogador e
+## o espaço livre vira só 3 casas em linha (a própria bomba elimina). Em ímpar o espaço é um "T".
+## Os lados opostos são espelhados (cima x / baixo w-1-x), para ficar justo.
 static func spawns(w: int, h: int) -> Array:
 	var r := w - 2
 	var b := h - 2
+	var mx := _odd_mid(w)
+	var my := _odd_mid(h)
 	return [Vector2i(1, 1), Vector2i(r, b), Vector2i(r, 1), Vector2i(1, b),
-		Vector2i(w / 2, 1), Vector2i(w / 2, b), Vector2i(1, h / 2), Vector2i(r, h / 2)]
+		Vector2i(mx, 1), Vector2i(w - 1 - mx, b), Vector2i(1, my), Vector2i(r, h - 1 - my)]
+
+
+static func _odd_mid(n: int) -> int:
+	var m := n / 2
+	return m if m % 2 == 1 else m - 1
+
+
+## Casas livres garantidas em volta de cada nascimento (nunca menos que 4 em "T" ou "L"):
+## a cruz em volta do jogador (pilares e bordas continuam sendo pilares) e, nos cantos,
+## mais uma casa na horizontal, para dar para soltar a bomba e fugir pela quina.
+static func spawn_safe_cells(s: Vector2i, w: int, h: int) -> Array:
+	var out: Array = [s]
+	for d in DIRS:
+		out.append(s + d)
+	var corner := (s.x == 1 or s.x == w - 2) and (s.y == 1 or s.y == h - 2)
+	if corner:
+		out.append(s + Vector2i(2 if s.x == 1 else -2, 0))
+	return out
 
 
 static func idx(c: Vector2i, w := W) -> int:

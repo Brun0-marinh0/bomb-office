@@ -69,8 +69,8 @@ func water_floor(key: String) -> Texture2D:
 			var c := img.get_pixel(x, y)
 			if c.a <= 0.0:
 				continue
-			# matiz para azul água, um pouco mais claro e menos saturado
-			img.set_pixel(x, y, Color.from_hsv(fposmod(c.h + 0.20, 1.0), c.s * 0.85, minf(1.0, c.v * 1.08), c.a))
+			# matiz para azul água forte (só aparece se não houver assets/sprites/water/)
+			img.set_pixel(x, y, Color.from_hsv(0.6, minf(1.0, c.s * 1.6 + 0.2), minf(1.0, c.v * 1.25), c.a))
 	var t := ImageTexture.create_from_image(img)
 	_cache[ck] = t
 	return t

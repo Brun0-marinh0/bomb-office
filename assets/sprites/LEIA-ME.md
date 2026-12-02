@@ -62,7 +62,8 @@ na arena e na legenda de itens da sala de espera.
 | Arquivo | O que é |
 |---|---|
 | `Alligator/alligator_01.png`, `_02.png`... | Jacaré saindo do buraco (alterna os quadros). Desenhado com 32 de largura; se o PNG for quadrado, estica para 52 de altura (parece grande); se for mais alto, mantém a proporção. A parte de cima do sprite aparece primeiro ao subir |
-| `floor_water.png` / `floor_water_alt.png` | Chão alagado (opcional). Sem eles, o jogo pega o chão normal e troca o verde por azul |
+| `water/water_01.png ... water_08.png` | Água animada por cima do chão (32x32, emenda nas bordas: as ondas continuam de um tile para o outro). Velocidade em `WATER_FPS`, em `scripts/game_view.gd` |
+| `floor_water.png` / `floor_water_alt.png` | Chão embaixo da água (opcional, só aparece sem a pasta `water/`). Sem eles, o jogo pega o chão normal e troca o verde por azul |
 
 O jogador pego usa um quadro de `player/death/` na boca do jacaré.
 

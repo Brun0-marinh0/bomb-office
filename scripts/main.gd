@@ -836,9 +836,6 @@ func rpc_event(kind: String, data: Array) -> void:
 			if data[0] == my_id:
 				hud_items.lose("heart")
 				_show_overlay("CORAÇÃO USADO!\nVocê sobreviveu à explosão", 1.2)
-		"gator":
-			if data[0] == my_id:
-				_show_overlay("PEGO PELO JACARÉ!", 1.4)
 
 
 @rpc("authority", "reliable")

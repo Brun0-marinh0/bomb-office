@@ -153,8 +153,8 @@ numa VPS com TLS (`--cert=fullchain.pem --key=privkey.pem` ativa `wss://`). O li
   **Normal**, **Alagado** ou **Os dois** (cada rodada sorteia um dos dois). Empate = vale o voto do líder;
   ninguém votou = Normal. A revanche usa o mesmo mapa.
 - **Mapa Alagado:** chão azul, gotas caindo e jacarés. Círculos escuros aparecem no chão e crescem sozinhos
-  (devagar), com alguém passando por cima e mais rápido com alguém parado em cima. Cheio (32x32), o jacaré
-  sai quando alguém pisa e volta depois de 1 s; quem fica 1 s em cima é pego, afunda junto e volta preso por 2 s.
+  (devagar), com alguém passando por cima e mais rápido com alguém parado em cima. Cheio (32x32), quem pisa é
+  pego na hora pelo jacaré (não dá para passar correndo): afunda junto e volta preso por 2 s.
   Explosão em cima do círculo espanta o jacaré (o círculo encolhe ou some) e bomba chutada/arremessada num
   círculo cheio é engolida. Na morte súbita aparecem mais círculos. Ajustes em `scripts/g.gd` (`GATOR_*`).
 - Quem entra na sala com a partida em andamento assiste a rodada atual (aparece em "ENTRARAM:", ao lado da arena) e joga a partir da próxima rodada, com 0 vitórias.

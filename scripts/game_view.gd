@@ -99,6 +99,7 @@ func reset() -> void:
 	_lag_min = INF
 	_starved = false
 	_arena_tiles = PackedByteArray()
+	_bomb_last.clear()
 
 
 ## Snapshot recebido (ms = relógio do servidor). Entra no buffer e é exibido INTERP_DELAY depois.
@@ -322,6 +323,18 @@ func _draw() -> void:
 	var soft_anim: Array = Sprites.seq("deskOffice/deskOffice_")
 	var flame := Sprites.tex("flame")
 
+	# ---- mapa alagado: água animada por cima do chão (todos no mesmo quadro: as ondas emendam
+	# de um tile para o outro); a casa "alternada" fica um pouco mais escura, como o piso embaixo
+	var water: Array = Sprites.seq("water/water_") if flooded else []
+	if not water.is_empty():
+		var wt: Texture2D = water[int(t * WATER_FPS) % water.size()]
+		var alt := Color(0.86, 0.9, 0.97)
+		for y in mh:
+			for x in mw:
+				var wtt: int = tiles[y * mw + x]
+				if wtt != G.T_HARD and wtt != G.T_FALLEN:
+					draw_texture_rect(wt, Rect2(x * T, y * T, T, T), false, Color.WHITE if (x + y) % 2 == 0 else alt)
+
 	# ---- arena: só o que muda (mesas animadas, blocos queimando, itens); o resto está na ArenaLayer
 	for y in mh:
 		for x in mw:
@@ -387,7 +400,14 @@ func _draw() -> void:
 			bt = bomb_anim[int(t * BOMB_FPS + id) % bomb_anim.size()]
 		if not is_remote_bomb and frac < 0.4:
 			tint = tint.lerp(Color(1.0, 0.25, 0.2), (0.5 + 0.5 * sin(phase)) * 0.6)
-		draw_texture_rect(bt, Rect2(c - Vector2(sz, sz) * 0.5, Vector2(sz, sz)), false, tint)
+		var brect := Rect2(c - Vector2(sz, sz) * 0.5, Vector2(sz, sz))
+		if flooded and z <= 0.01:
+			# no chão do mapa alagado: parte de baixo dentro d'água; chutada (andando) abre anéis
+			var sliding := pos.distance_squared_to(_bomb_last.get(id, pos)) > 0.00001
+			_bomb_last[id] = pos
+			_draw_wading(bt, brect, tint, sliding, id, BOMB_WADE_Y)
+		else:
+			draw_texture_rect(bt, brect, false, tint)
 		if not bomb_custom and not remote:
 			if (kind & 1) != 0:
 				draw_rect(Rect2(c - Vector2(2, 2), Vector2(4, 4)), Color(1, 0.2, 0.2) if int(t * 4) % 2 == 0 else Color(0.4, 0, 0))
@@ -426,16 +446,20 @@ func _draw() -> void:
 			# corpo fica no chão, desbotando depois da animação de morte
 			var since := t - float(death_t.get(id, -100.0))
 			col.a = clampf(1.0 - (since - 0.7) * 0.5, 0.35, 1.0)
-			draw_texture_rect(frame, r, false, col)
+			if flooded:
+				_draw_wading(frame, r, col, false, id)   # corpo boiando
+			else:
+				draw_texture_rect(frame, r, false, col)
 			continue
 		if int(e[7]) != 0 and int(t * 6.0) % 2 == 0:
 			col = col.lerp(Color(0.45, 1.0, 0.3), 0.6)
 		if (bits & 768) != 0 and int(t * 14.0) % 2 == 0:
 			col.a = 0.35
-		if frame != null:
-			draw_texture_rect(frame, r, false, col)
+		var ptx: Texture2D = frame if frame != null else ptex
+		if flooded:
+			_draw_wading(ptx, r, col, (bits & 2048) != 0, id)   # pés dentro d'água
 		else:
-			draw_texture_rect(ptex, r, false, col)
+			draw_texture_rect(ptx, r, false, col)
 		if frame == null and not pcustom:
 			var f := Vector2(e[4], e[5])
 			var eye := center + f * 6.0
@@ -492,7 +516,12 @@ func _draw() -> void:
 
 
 # =================================================================== mapa alagado
-const GATOR_H := 52.0       # altura do jacaré na tela (largura 32): sprite quadrado estica para parecer grande
+const WATER_FPS := 5.0      # água animada do chão: assets/sprites/water/water_01.png...
+const WADE_Y := 24.0        # linha d'água no sprite do jogador (32x32): abaixo dela os pés ficam "dentro" da água
+const WADE_TINT := Color(0.30, 0.45, 0.80, 0.55)   # máscara azul-escura nos pés
+const BOMB_WADE_Y := 25.0   # linha d'água no sprite da bomba (ela ocupa quase os 32 px)
+var _bomb_last := {}        # id -> posição desenhada no quadro anterior (bomba chutada = andando)
+const GATOR_H := 52.0      # altura do jacaré na tela (largura 32): sprite quadrado estica para parecer grande
 const RAIN_DROPS := 70
 const RAIN_FALL := 0.9      # segundos caindo; depois 0,3 s de respingo
 const RAIN_SPLASH := 0.3
@@ -507,13 +536,45 @@ func _gator_center(g: Array) -> Vector2:
 func _gator_rise(g: Array) -> float:
 	var prog: float = g[3]
 	match int(g[2]):
-		G.GS_RISE:
+		G.GS_RISE, G.GS_BITE_RISE:   # mordida: sobe da água já com o jogador na boca
 			return prog
-		G.GS_UP, G.GS_BITE_RISE:
+		G.GS_UP:
 			return 1.0
 		G.GS_SINK, G.GS_BITE_SINK:
 			return 1.0 - prog
 	return 0.0
+
+
+## Jogador com os pés dentro d'água: o sprite é cortado na linha WADE_Y; a parte de baixo vai
+## azul-escura e meio transparente (a água aparece por cima) e uma ondinha contorna os pés.
+## Andando, abrem anéis na água.
+func _draw_wading(tex: Texture2D, r: Rect2, col: Color, moving: bool, seed_id: int, wade_y := WADE_Y) -> void:
+	var T := r.size.y
+	var ts := tex.get_size()
+	var cut := wade_y / float(G.TILE)
+	draw_texture_rect_region(tex, Rect2(r.position, Vector2(r.size.x, T * cut)),
+		Rect2(0, 0, ts.x, ts.y * cut), col)
+	draw_texture_rect_region(tex, Rect2(r.position + Vector2(0, T * cut), Vector2(r.size.x, T * (1.0 - cut))),
+		Rect2(0, ts.y * cut, ts.x, ts.y * (1.0 - cut)), col * WADE_TINT)
+	var line := Vector2(r.position.x + r.size.x * 0.5, r.position.y + T * cut + 1.0)
+	var a := col.a
+	# ondinha em volta dos pés (frente da elipse), pulsando de leve
+	var rx := 9.0 + 0.8 * sin(t * 4.0 + seed_id)
+	draw_polyline(_ellipse(line, rx, rx * 0.33, 0.15, PI - 0.15, 10), Color(0.75, 0.9, 1.0, 0.65 * a), 1.0)
+	if moving:
+		# andando: dois anéis abrindo e sumindo
+		for k in 2:
+			var ph := fposmod(t * 2.0 + k * 0.5 + seed_id * 0.13, 1.0)
+			var rr := rx + 2.0 + ph * 8.0
+			draw_polyline(_ellipse(line, rr, rr * 0.33, 0.0, TAU, 20), Color(0.8, 0.93, 1.0, 0.55 * (1.0 - ph) * a), 1.0)
+
+
+func _ellipse(c: Vector2, rx: float, ry: float, a0: float, a1: float, n: int) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in n + 1:
+		var ang := lerpf(a0, a1, float(i) / n)
+		pts.append(c + Vector2(cos(ang) * rx, sin(ang) * ry))
+	return pts
 
 
 ## Círculo escuro no chão: cresce até 32x32; cheio, a borda pulsa (jacaré armado).
@@ -522,10 +583,11 @@ func _draw_holes() -> void:
 		var c := _gator_center(g)
 		var size: float = g[1]
 		var radius := lerpf(3.0, 15.5, size)
-		draw_circle(c, radius, Color(0.0, 0.03, 0.08, 0.45 + 0.15 * size))
+		# azul-escuro da mesma família da água (water_*.png: 46,87,157 / 44,79,138), mais fundo
+		draw_circle(c, radius, Color(0.09, 0.17, 0.36, 0.7 + 0.25 * size))
 		if size >= 0.999 or int(g[2]) != G.GS_GROW:
-			var a := 0.45 + 0.35 * sin(t * 6.0)
-			draw_arc(c, radius, 0.0, TAU, 28, Color(0.0, 0.0, 0.0, a), 2.0)
+			var a := 0.5 + 0.35 * sin(t * 6.0)
+			draw_arc(c, radius, 0.0, TAU, 28, Color(0.05, 0.11, 0.26, a), 2.0)
 			# bolhas subindo: sinal de que tem jacaré embaixo
 			for k in 2:
 				var ph := fposmod(t * 0.9 + k * 0.5 + float(g[0]) * 0.37, 1.0)
@@ -576,7 +638,7 @@ func _draw_gators() -> void:
 		for i in 13:
 			var a := PI * i / 12.0
 			rim.append(Vector2(c.x + cos(a) * 15.0, water + sin(a) * 5.0))
-		draw_colored_polygon(rim, Color(0.02, 0.08, 0.16, 0.75))
+		draw_colored_polygon(rim, Color(0.09, 0.17, 0.36, 0.85))
 		draw_arc(Vector2(c.x, water), 15.0, PI, TAU, 16, Color(0.75, 0.9, 1.0, 0.5), 1.0)
 
 
