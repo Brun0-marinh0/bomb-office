@@ -33,6 +33,7 @@ const HudItemList = preload("res://scripts/item_list.gd")
 const WinnerDisplay = preload("res://scripts/winner_display.gd")
 const ResultsPanel = preload("res://scripts/results_panel.gd")
 const MapVotePanel = preload("res://scripts/map_vote_panel.gd")
+const CountdownDisplay = preload("res://scripts/countdown_display.gd")
 const PlayerChip = preload("res://scripts/player_chip.gd")
 const WINNER_MSG_MAX := 20
 const LOBBY_ROW_H := 30
@@ -61,7 +62,7 @@ var cl_leader := 0
 var cl_state := "lobby"
 var cl_cfg_wins := 3
 var _round_start_ms := 0    # quando a rodada atual libera (fim do 3-2-1), para o respiro de input
-var _countdown_token := 0
+var countdown_ui: Control    # 3-2-1 com glitch + cartão da rodada (scripts/countdown_display.gd)
 var results: Control        # tela de resultado da partida (scripts/results_panel.gd)
 var map_vote: Control       # votação do mapa antes da partida (scripts/map_vote_panel.gd)
 var cl_votes: Array = []
@@ -760,11 +761,8 @@ func rpc_round_start(n: int, ids: Array, w: Dictionary, countdown: float) -> voi
 	_show("game")
 	get_viewport().gui_release_focus()
 	_rebuild_chips(ids)
-	var txt := "RODADA %d" % n
-	if my_id in ids:
-		var c := _color_of(my_id)
-		txt += "\nVocê é o bloco %s" % G.player_color_name(c)
-	_run_countdown(txt, countdown)
+	overlay.visible = false
+	countdown_ui.start(countdown, {"round": n, "playing": my_id in ids, "color": _color_of(my_id)})
 	cctv.round_cut(n)
 	if args.has("autojoin"):
 		print("[cliente] rodada %d começou" % n)
@@ -866,18 +864,6 @@ func rpc_winner_text(winner: int, text: String) -> void:
 		results.set_message(text)
 	if args.has("autojoin"):
 		print("[cliente] mensagem do vencedor recebida: %s" % text)
-
-
-## 3-2-1 antes de liberar o movimento (o servidor só começa a simular depois dele).
-func _run_countdown(header: String, secs: float) -> void:
-	_countdown_token += 1
-	var tok := _countdown_token
-	for i in range(ceili(secs), 0, -1):
-		_show_overlay("%s\n\n%d" % [header, i], 0.0)
-		await get_tree().create_timer(1.0).timeout
-		if tok != _countdown_token or screen != "game":
-			return
-	_show_overlay("VAI!", 0.6)
 
 
 @rpc("authority", "reliable")
@@ -1904,6 +1890,10 @@ func _build_overlay() -> void:
 	overlay_label = _label("", 28)
 	overlay_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(overlay_label)
+	# 3-2-1 da rodada (por cima da arena, nítido); cada troca de número dá um tranco na câmera
+	countdown_ui = CountdownDisplay.new()
+	ui.add_child(countdown_ui)
+	countdown_ui.number_changed.connect(func(_n: int): cctv.glitch(0.45))
 	winner_disp = WinnerDisplay.new()
 	winner_disp.visible = false
 	vb.add_child(winner_disp)
@@ -1939,6 +1929,8 @@ func _show(which: String) -> void:
 		screens[k].visible = (k == which)
 	view.visible = which == "game"
 	hud_items_layer.visible = which == "game"
+	if which != "game" and countdown_ui != null:
+		countdown_ui.stop()
 	cctv.set_screen(which)
 	if changed and which != "boot":
 		cctv.screen_cut()    # troca de tela: a câmera falha por um instante
