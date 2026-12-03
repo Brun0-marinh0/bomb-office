@@ -1,0 +1,112 @@
+# Deploy automático na VPS a cada push na main.
+#
+# O build (Godot + exportação web) roda aqui no GitHub, não na VPS:
+#   - arquivos web  -> rsync para a pasta do site (servida pelo nginx do aaPanel)
+#   - servidor jogo -> imagem Docker enviada por SSH (docker load) e container recriado
+#
+# Secrets do repositório (Settings > Secrets and variables > Actions):
+#   VPS_HOST     IP ou host da VPS
+#   VPS_USER     usuário SSH (root)
+#   VPS_SSH_KEY  chave privada (conteúdo de ~/.ssh/bomboffice_deploy)
+#   VPS_PORT     opcional, padrão 22
+name: Deploy VPS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-vps
+  cancel-in-progress: false
+
+env:
+  DEPLOY_PATH: /www/wwwroot/bombeoffice.cabecadocachorro.com.br
+  CONTAINER: bomboffice-game
+  IMAGE: bomboffice-deploy-game:latest
+  SHARE_URL: https://bombeoffice.cabecadocachorro.com.br/
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build da versão web
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: web-files
+          outputs: type=local,dest=build/web
+          cache-from: type=gha,scope=bomboffice
+          cache-to: type=gha,scope=bomboffice,mode=max
+
+      - name: Build do servidor do jogo
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: server
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha,scope=bomboffice
+
+      - name: Conferir build
+        run: |
+          test -f build/web/index.html
+          test -f build/web/index.wasm
+          ls -la build/web
+
+      - name: Configurar SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          cat > ~/.ssh/config <<EOF
+          Host vps
+            HostName $VPS_HOST
+            User $VPS_USER
+            Port $VPS_PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            ServerAliveInterval 30
+          EOF
+          ssh vps 'echo conectado em $(hostname)'
+
+      - name: Enviar imagem do servidor
+        run: docker save "$IMAGE" | gzip -1 | ssh vps 'gunzip | docker load'
+
+      - name: Enviar arquivos web
+        run: |
+          rsync -rltz --delete-after --chown=www:www --chmod=D755,F644 \
+            --exclude='.user.ini' --exclude='.htaccess' --exclude='.well-known/' \
+            --exclude='404.html' --exclude='502.html' \
+            build/web/ "vps:$DEPLOY_PATH/"
+
+      - name: Reiniciar servidor do jogo
+        run: |
+          ssh vps "set -e
+            docker rm -f $CONTAINER >/dev/null 2>&1 || true
+            docker run -d --name $CONTAINER --init --restart unless-stopped \
+              -p 127.0.0.1:9080:9080 $IMAGE --port=9080 --share-url=$SHARE_URL
+            docker image prune -f >/dev/null
+            sleep 5
+            docker ps --filter name=$CONTAINER --format '{{.Names}} {{.Status}}'
+            test \"\$(docker inspect -f '{{.State.Running}}' $CONTAINER)\" = true"
+
+      - name: Conferir site
+        run: curl -fsS -o /dev/null -w 'HTTP %{http_code}\n' "$SHARE_URL"
+
+      - name: Limpar chave
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
