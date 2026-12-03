@@ -43,6 +43,11 @@ RUN godot --headless --path /app --editor --quit \
 #   a partir da lista index.json; os efeitos, quando o navegador não tem AudioWorklet
 #   (jogo aberto por http://IP-DA-REDE)
 
+# ------------------------------------------------------------------ só os arquivos web
+# usado pelo deploy (GitHub Actions): docker buildx build --target web-files --output type=local,dest=build/web .
+FROM scratch AS web-files
+COPY --from=export /out /
+
 # ------------------------------------------------------------------ servidor do jogo
 FROM godot AS server
 ENV BOMB_IN_DOCKER=1
