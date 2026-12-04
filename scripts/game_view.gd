@@ -528,7 +528,13 @@ const RAIN_SPLASH := 0.3
 
 
 func _gator_center(g: Array) -> Vector2:
-	var k: int = g[0]
+	var to := _cell_center(int(g[0]))
+	if g.size() < 7 or float(g[6]) >= 1.0:
+		return to
+	return _cell_center(int(g[5])).lerp(to, smoothstep(0.0, 1.0, float(g[6])))   # deslizando de uma casa para a outra
+
+
+func _cell_center(k: int) -> Vector2:
 	return Vector2((k % mw) + 0.5, (k / mw) + 0.5) * float(G.TILE)
 
 
@@ -578,8 +584,11 @@ func _ellipse(c: Vector2, rx: float, ry: float, a0: float, a1: float, n: int) ->
 
 
 ## Círculo escuro no chão: cresce até 32x32; cheio, a borda pulsa (jacaré armado).
+## Antes de andar, uma marola aparece na próxima casa (dá tempo de sair do caminho).
 func _draw_holes() -> void:
 	for g in gators:
+		if g.size() > 7 and int(g[7]) > 0:
+			_draw_gator_tell(g)
 		var c := _gator_center(g)
 		var size: float = g[1]
 		var radius := lerpf(3.0, 15.5, size)
@@ -593,6 +602,25 @@ func _draw_holes() -> void:
 				var ph := fposmod(t * 0.9 + k * 0.5 + float(g[0]) * 0.37, 1.0)
 				draw_arc(c + Vector2((k * 2 - 1) * 5.0, 2.0 - ph * 4.0), 1.5 + ph * 1.5, 0.0, TAU, 10,
 					Color(0.7, 0.9, 1.0, 0.7 * (1.0 - ph)), 1.0)
+
+
+## Aviso de que o jacaré vai andar: anéis abrindo e uma sombra escura crescendo na próxima casa,
+## com bolhas indo do círculo até lá.
+func _draw_gator_tell(g: Array) -> void:
+	var T := float(G.TILE)
+	var from := _gator_center(g)
+	var d: Vector2i = G.DIRS[int(g[7]) - 1]
+	var c := from + Vector2(d) * T
+	var pulse := 0.5 + 0.5 * sin(t * 10.0)
+	draw_circle(c, 7.0 + 4.0 * pulse, Color(0.09, 0.17, 0.36, 0.35 + 0.2 * pulse))
+	for k in 2:
+		var ph := fposmod(t * 1.6 + k * 0.5, 1.0)
+		var r := 4.0 + ph * 11.0
+		draw_arc(c, r, 0.0, TAU, 24, Color(0.75, 0.9, 1.0, 0.75 * (1.0 - ph)), 1.5)
+	for k in 3:
+		var ph := fposmod(t * 1.8 + k / 3.0, 1.0)
+		var p := from.lerp(c, ph)
+		draw_arc(p + Vector2(0, -2.0 * ph), 1.5, 0.0, TAU, 8, Color(0.75, 0.9, 1.0, 0.8 * (1.0 - ph)), 1.0)
 
 
 ## Jacaré saindo do buraco: só aparece a parte acima da linha d'água (máscara), com o
