@@ -601,5 +601,7 @@ func _on_sim_event(kind: String, data: Array) -> void:
 			print("[teste]   jacaré pegou %s (faltando %ds)" % [lobby[data[0]].name, int(sim.time_left)])
 		elif kind == "gator_eat":
 			print("[teste]   jacaré engoliu uma bomba em %d,%d" % [data[0], data[1]])
+		elif kind == "gator_scare":
+			print("[teste]   jacaré espantado -> %d,%d" % [data[0], data[1]])
 		return
 	send_all(&"rpc_event", [kind, data])
