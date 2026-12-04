@@ -32,6 +32,8 @@ var _next_bomb_id := 1
 var _tick_count := 0
 var _danger := PackedFloat32Array()
 var _danger_frame := -1
+var _armed := {}          # casas com jacaré armado (ou para onde um vai andar), refeito 1x por tick
+var _armed_frame := -1
 # tamanho do mapa desta rodada (cada sala tem o seu; muda com a quantidade de jogadores)
 var mw := G.W
 var mh := G.H
@@ -565,7 +567,8 @@ func _explode(b: Dictionary) -> void:
 	flames[ok] = G.FLAME_TIME
 	flame_owner[ok] = b.owner
 	items[ok] = G.I_NONE
-	_feed_gator(origin)
+	var scared: Array = []   # jacarés já espantados por esta explosão
+	_scare_gator(origin, origin, scared)
 	for d in G.DIRS:
 		for i in range(1, int(b.range) + 1):
 			var c: Vector2i = origin + d * i
@@ -588,7 +591,7 @@ func _explode(b: Dictionary) -> void:
 				break
 			flames[k] = G.FLAME_TIME
 			flame_owner[k] = b.owner
-			_feed_gator(c)
+			_scare_gator(c, origin, scared)
 			var ob = _bomb_at(c)
 			if ob != null:
 				ob.remote = false
@@ -900,8 +903,8 @@ func _bits(p: Dictionary) -> int:
 
 
 # ====================================================================== jacarés (mapa alagado)
-## Círculo escuro no chão que cresce sozinho, mais rápido com alguém em cima (mais ainda parado)
-## e com explosões (o barulho atrai o jacaré: fogo não espanta, alimenta).
+## Círculo escuro no chão que cresce sozinho, mais rápido com alguém em cima (mais ainda parado).
+## Explosão em cima espanta: o círculo diminui e o jacaré foge 1 casa para longe da bomba.
 ## Cheio (size 1) = jacaré armado: quem pisa é pego na hora (não dá para passar correndo),
 ## afunda junto e volta preso por GATOR_STUN. Armado, ele persegue: a cada GATOR_STEP anda
 ## 1 casa (livre) em direção ao jogador mais próximo, com uma marola avisando a próxima casa;
@@ -1065,14 +1068,17 @@ func _gator_at(c: Vector2i):
 
 
 ## Círculo cheio (ou jacaré fora d'água), ou a casa para onde um jacaré vai andar: bots não pisam.
+## Os bots perguntam isso para cada casa do caminho: o conjunto é montado uma vez por tick.
 func _gator_armed(c: Vector2i) -> bool:
-	var g = _gator_at(c)
-	if g != null and (g.size >= 1.0 or g.state != G.GS_GROW):
-		return true
-	for o in gators:
-		if o.next != Vector2i.ZERO and o.cell + o.next == c:
-			return true
-	return false
+	if _armed_frame != _tick_count:
+		_armed_frame = _tick_count
+		_armed.clear()
+		for g in gators:
+			if g.size >= 1.0 or g.state != G.GS_GROW:
+				_armed[g.cell] = true
+			if g.next != Vector2i.ZERO:
+				_armed[g.cell + g.next] = true
+	return _armed.has(c)
 
 
 ## Progresso 0..1 dentro do estado atual (o cliente anima a subida/descida por ele).
@@ -1129,18 +1135,44 @@ func _spawn_gator() -> void:
 	gators.append(_new_gator(pool[rng.randi_range(0, pool.size() - 1)], 0.0))
 
 
-## Fogo em cima do círculo: o barulho atrai o jacaré e o círculo cresce (GATOR_FIRE_FEED).
-## Jacaré já cheio não sente nada (está no fundo).
-func _feed_gator(c: Vector2i) -> void:
-	if not flooded:
-		return
+## Fogo em cima do círculo perto da bomba espanta o jacaré: o círculo diminui (GATOR_SCARE_SHRINK)
+## e ele foge 1 casa para o lado oposto da bomba (ou para um dos lados, se a de trás estiver
+## ocupada). Sem casa livre para fugir, só diminui.
+## Distância da bomba: círculo crescendo, 0 a GATOR_SCARE_RANGE casas; cheio, 1 a GATOR_SCARE_RANGE
+## (bomba bem em cima do jacaré armado não espanta). `hit` guarda quem já foi espantado nesta
+## explosão, para o fogo que segue na mesma linha não empurrar o mesmo jacaré de novo.
+func _scare_gator(c: Vector2i, origin: Vector2i, hit: Array) -> void:
+	var dist := absi(c.x - origin.x) + absi(c.y - origin.y)
+	if not flooded or dist > G.GATOR_SCARE_RANGE:
+		return   # longe da bomba: o fogo chega fraco, não espanta
 	var g = _gator_at(c)
-	if g == null or int(g.victim) != 0 or int(g.state) != G.GS_GROW or g.size >= 1.0:
+	if g == null or hit.has(g) or int(g.victim) != 0 or int(g.state) != G.GS_GROW:
 		return
-	g.size = minf(1.0, g.size + G.GATOR_FIRE_FEED)
-	if g.size >= 1.0:
-		g.step_t = 0.0
-		_danger_frame = -1
+	if dist == 0 and g.size >= 1.0:
+		return
+	hit.append(g)
+	g.size = maxf(0.0, g.size - G.GATOR_SCARE_SHRINK)
+	g.next = Vector2i.ZERO
+	g.step_t = 0.0
+	_danger_frame = -1
+	var away := Vector2i(signi(c.x - origin.x), signi(c.y - origin.y))
+	var dirs: Array = []
+	if away != Vector2i.ZERO:
+		dirs.append(away)
+		var sides: Array = [Vector2i(away.y, away.x), Vector2i(-away.y, -away.x)]
+		sides.shuffle()
+		dirs.append_array(sides)
+	else:
+		dirs = G.DIRS.duplicate()   # bomba em cima do círculo: foge para qualquer lado
+		dirs.shuffle()
+	for d in dirs:
+		var to: Vector2i = c + d
+		if _gator_can_enter(to):
+			g.from = g.cell
+			g.cell = to
+			g.mv_t = 0.0
+			break
+	game_event.emit("gator_scare", [g.cell.x, g.cell.y])
 
 
 
