@@ -71,7 +71,8 @@ static func encode(ms: int, s: Array, with_map: bool) -> PackedByteArray:
 		b.put_u8(clampi(int(round(float(e[3]) * 100.0)), 0, 255))
 		b.put_u8(int(e[4]))
 		b.put_u8(clampi(int(round(float(e[5]) * 255.0)), 0, 255))
-	# jacarés (mapa alagado): [célula, tamanho, estado, progresso, vítima]
+	# jacarés (mapa alagado): [célula, tamanho, estado, progresso, vítima, célula de onde veio,
+	# deslize 0..1, próxima casa avisada (0 = nenhuma, 1..4 = G.DIRS)]
 	var gl: Array = s[10] if s.size() > 10 else []
 	b.put_u8(gl.size())
 	for g in gl:
@@ -80,6 +81,9 @@ static func encode(ms: int, s: Array, with_map: bool) -> PackedByteArray:
 		b.put_u8(int(g[2]))
 		b.put_u8(clampi(int(round(float(g[3]) * 255.0)), 0, 255))
 		b.put_32(int(g[4]))
+		b.put_u16(int(g[5]))
+		b.put_u8(clampi(int(round(float(g[6]) * 255.0)), 0, 255))
+		b.put_u8(int(g[7]))
 	return b.data_array
 
 
@@ -145,7 +149,10 @@ static func decode(data: PackedByteArray, map: Array) -> Array:
 		var state := b.get_u8()
 		var prog := b.get_u8() / 255.0
 		var victim := b.get_32()
-		gl.append([cell, gsize, state, prog, victim])
+		var from := b.get_u16()
+		var slide := b.get_u8() / 255.0
+		var next := b.get_u8()
+		gl.append([cell, gsize, state, prog, victim, from, slide, next])
 	return [ms, [time_left, map[0], fl, map[1], pl, bl, (flags & F_SUDDEN) != 0, map[2], map[3],
 		(flags & F_FLOOD) != 0, gl]]
 

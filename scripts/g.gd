@@ -14,7 +14,7 @@ const DEFAULT_PORT := 9080
 # versão do protocolo de rede: AUMENTE sempre que mudar RPCs ou o formato do snapshot.
 # Cliente com versão diferente do servidor (aba aberta antes de atualizar) é recusado,
 # em vez de entrar na sala e decodificar o snapshot errado.
-const PROTOCOL := 5
+const PROTOCOL := 6
 
 # ---------------------------------------------------------------- mapa (votado antes da partida)
 const MAP_NORMAL := 0
@@ -25,14 +25,21 @@ const MAP_MODE_DESCS := ["O escritório de sempre", "Chão inundado e jacarés n
 const VOTE_TIME := 10.0     # segundos de votação depois que o líder clica INICIAR
 
 # ---------------------------------------------------------------- jacarés (mapa alagado)
-const GATOR_SPAWN := 7.0        # um círculo novo a cada N segundos
-const GATOR_SPAWN_SUDDEN := 3.0 # mais frequente na morte súbita
-const GATOR_GROW_IDLE := 0.02   # crescimento sozinho (por segundo; 1.0 = tamanho máximo)
+const GATOR_SPAWN := 4.0        # um círculo novo a cada N segundos
+const GATOR_SPAWN_SUDDEN := 2.0 # mais frequente na morte súbita
+const GATOR_MAX_BASE := 3       # máximo de círculos ao mesmo tempo = BASE + nº de jogadores
+const GATOR_SPAWN_NEAR := [2, 5]  # nasce de preferência a 2..5 casas de algum jogador
+const GATOR_GROW_IDLE := 0.07   # crescimento sozinho (por segundo; 1.0 = tamanho máximo, ~14 s)
 const GATOR_GROW_WALK := 0.35   # com alguém passando por cima
 const GATOR_GROW_STAND := 0.9   # com alguém parado em cima
+const GATOR_FIRE_FEED := 0.4    # explosão em cima do círculo: o barulho atrai o jacaré (cresce)
+const GATOR_STEP := 2.5         # jacaré cheio anda 1 casa a cada N s em direção ao jogador mais próximo
+const GATOR_TELL := 0.9         # aviso (marola na próxima casa) antes de andar
+const GATOR_SLIDE := 0.45       # duração do deslize de uma casa para a outra
+const GATOR_CHASE_RANGE := 14   # só persegue quem está a até N passos (caminho livre)
 const GATOR_RISE := 0.35        # tempo subindo / descendo
 const GATOR_UP := 1.0           # tempo lá em cima engolindo uma bomba
-const GATOR_STUN := 2.0         # tempo preso depois de ser pego
+const GATOR_STUN := 3.0         # tempo preso depois de ser pego
 # estados do jacaré
 const GS_GROW := 0
 const GS_RISE := 1
