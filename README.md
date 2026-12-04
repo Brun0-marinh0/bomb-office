@@ -180,14 +180,19 @@ O mapa é escolhido por votação antes da partida (veja [Regras](#regras)).
 
 - O chão vira água animada. Os pés dos jogadores e as bombas ficam dentro d'água, com uma ondinha em volta
   que abre anéis quando eles se mexem.
-- **Círculos azul-escuros** aparecem no chão e crescem sozinhos: devagar com ninguém em cima, mais rápido com
-  alguém passando por cima e mais rápido ainda com alguém parado em cima.
+- **Círculos azul-escuros** aparecem no chão a cada 4 s, de preferência a 2–5 casas de algum jogador
+  (até 3 + nº de jogadores ao mesmo tempo). Crescem sozinhos (cheios em ~14 s), mais rápido com alguém
+  passando por cima e mais rápido ainda com alguém parado em cima.
+- **Explosão não espanta, atrai:** fogo em cima de um círculo faz ele crescer. Quem espalha bomba deixa o
+  mapa mais perigoso. Jacaré já cheio não sente o fogo.
 - Com o círculo **cheio**, quem pisa nele é pego **na hora** pelo jacaré (não dá para passar correndo): afunda
-  junto, some por um instante e volta **preso por 2 s**, tonto.
-- **Explosão** em cima do círculo espanta o jacaré (o círculo encolhe ou some).
+  junto, some por um instante e volta **preso por 3 s**, tonto.
+- **O jacaré cheio persegue:** a cada 2,5 s anda 1 casa (por chão livre) em direção ao jogador mais próximo.
+  Antes de andar, uma marola com bolhas aparece na próxima casa. Se ele chegar na sua casa, você é pego.
+  Bomba no caminho bloqueia; item no caminho ele come.
 - **Bomba chutada ou arremessada** num círculo cheio é engolida pelo jacaré.
-- Na **morte súbita** aparecem mais círculos.
-- Os bots desviam dos círculos cheios e dos jacarés.
+- Na **morte súbita** aparecem círculos a cada 2 s.
+- Os bots desviam dos círculos cheios, dos jacarés e da casa para onde eles vão andar.
 - Ajustes em `scripts/g.gd` (`GATOR_*`).
 
 ### Salas
