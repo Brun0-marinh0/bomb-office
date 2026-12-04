@@ -32,7 +32,8 @@ const GATOR_SPAWN_NEAR := [2, 5]  # nasce de preferência a 2..5 casas de algum 
 const GATOR_GROW_IDLE := 0.07   # crescimento sozinho (por segundo; 1.0 = tamanho máximo, ~14 s)
 const GATOR_GROW_WALK := 0.35   # com alguém passando por cima
 const GATOR_GROW_STAND := 0.9   # com alguém parado em cima
-const GATOR_FIRE_FEED := 0.4    # explosão em cima do círculo: o barulho atrai o jacaré (cresce)
+const GATOR_SCARE_SHRINK := 0.5 # explosão em cima do círculo espanta o jacaré: foge 1 casa e o círculo diminui
+const GATOR_SCARE_RANGE := 2    # só espanta se o fogo pegar o círculo a até N casas da bomba
 const GATOR_STEP := 2.5         # jacaré cheio anda 1 casa a cada N s em direção ao jogador mais próximo
 const GATOR_TELL := 0.9         # aviso (marola na próxima casa) antes de andar
 const GATOR_SLIDE := 0.45       # duração do deslize de uma casa para a outra

@@ -32,6 +32,8 @@ var _starved := false
 var underruns := 0   # quantas vezes o buffer esvaziou (diagnóstico --net-stats)
 var _events: Array = []   # [instante local para rodar, tipo, dados]
 var arena: Node2D         # chão, pilares e paredes: só redesenha quando o mapa muda
+var water_layer: Node2D   # água do mapa alagado: só redesenha quando a animação troca de quadro
+var _water_frame := -1
 var _arena_tiles := PackedByteArray()
 var _shake_off := Vector2.ZERO
 var colors := {}
@@ -41,6 +43,7 @@ var t := 0.0
 var shake := 0.0
 var actions := {}    # id -> [animação, instante em que começou] (soltar bomba / arremessar)
 var death_t := {}    # id -> instante da morte
+var _splashes: Array = []   # [instante, célula] de jacarés espantados por explosão
 var winner := 0      # vencedor da rodada (animação de comemoração)
 
 ## Decoração da parede de cima (assets/sprites/officeWall/); colunas sem entrada usam wall_plain.
@@ -63,6 +66,13 @@ func _ready() -> void:
 		sfx_boom.stream = load(SFX_EXPLOSION)
 		WebAudio.preload_sound(SFX_EXPLOSION)
 	add_child(sfx_boom)
+	# a água fica embaixo da arena (que no mapa alagado não desenha o chão, só pilares e paredes)
+	water_layer = WaterLayer.new()
+	water_layer.view = self
+	water_layer.show_behind_parent = true
+	water_layer.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
+	water_layer.visible = false
+	add_child(water_layer)
 	arena = ArenaLayer.new()
 	arena.view = self
 	arena.show_behind_parent = true
@@ -130,6 +140,8 @@ func _apply(entry: Array) -> void:
 		flooded = fl
 		_arena_tiles = tiles
 		arena.queue_redraw()
+		water_layer.visible = flooded
+		water_layer.queue_redraw()
 
 
 ## Avança o "relógio de exibição" e interpola jogadores e bombas entre dois snapshots.
@@ -186,6 +198,8 @@ func _run_event(kind: String, data: Array) -> void:
 			actions[data[0]] = ["throw", t]
 		"death":
 			death_t[data[0]] = t
+		"gator_scare":
+			_splashes.append([t, Vector2i(data[0], data[1])])
 
 
 ## Escolhe o quadro da animação do jogador. Retorna null se não houver sprites (usa o bloco).
@@ -256,6 +270,12 @@ func _process(dt: float) -> void:
 	_shake_off = Vector2(randf_range(-3, 3), randf_range(-3, 3)) if shake > 0.0 else Vector2.ZERO
 	if arena.position != _shake_off:
 		arena.position = _shake_off
+		water_layer.position = _shake_off
+	if flooded:
+		var wf := int(t * WATER_FPS)
+		if wf != _water_frame:
+			_water_frame = wf
+			water_layer.queue_redraw()
 	queue_redraw()
 
 
@@ -292,6 +312,7 @@ func _draw_static(ci: CanvasItem) -> void:
 	var hard := Sprites.tex("hard")
 	var fallen := Sprites.tex("fallen")
 	var use_wall := Sprites.is_custom("officeWall/wall_plain")
+	var water_on := flooded and not Sprites.seq("water/water_").is_empty()
 	for y in mh:
 		for x in mw:
 			var r := Rect2(x * T, y * T, T, T)
@@ -302,6 +323,10 @@ func _draw_static(ci: CanvasItem) -> void:
 				ci.draw_texture_rect(hard, r, false)
 			elif tt == G.T_FALLEN:
 				ci.draw_texture_rect(fallen, r, false)
+			elif water_on:
+				# chão é a água (WaterLayer, embaixo); a casa "alternada" fica um pouco mais escura
+				if (x + y) % 2 != 0:
+					ci.draw_rect(r, Color(0.0, 0.02, 0.06, 0.1))
 			else:
 				ci.draw_texture_rect(floor_a if (x + y) % 2 == 0 else floor_b, r, false)
 
@@ -313,6 +338,25 @@ class ArenaLayer extends Node2D:
 		view._draw_static(self)
 
 
+class WaterLayer extends Node2D:
+	var view: Node2D
+
+	func _draw() -> void:
+		view._draw_water(self)
+
+
+## Água animada do mapa alagado: um único retângulo repetindo o quadro atual por toda a parte de
+## dentro da sala (todos no mesmo quadro: as ondas emendam de um tile para o outro). Antes eram
+## ~300 sprites redesenhados a cada quadro; agora só 5x por segundo, quando a animação troca.
+func _draw_water(ci: CanvasItem) -> void:
+	var water: Array = Sprites.seq("water/water_")
+	if not has_data or not flooded or water.is_empty() or mw < 3 or mh < 3:
+		return
+	var T := float(G.TILE)
+	var wt: Texture2D = water[int(t * WATER_FPS) % water.size()]
+	ci.draw_texture_rect(wt, Rect2(T, T, (mw - 2) * T, (mh - 2) * T), true)
+
+
 func _draw() -> void:
 	if not has_data:
 		return
@@ -322,18 +366,6 @@ func _draw() -> void:
 	var soft := Sprites.tex("soft")
 	var soft_anim: Array = Sprites.seq("deskOffice/deskOffice_")
 	var flame := Sprites.tex("flame")
-
-	# ---- mapa alagado: água animada por cima do chão (todos no mesmo quadro: as ondas emendam
-	# de um tile para o outro); a casa "alternada" fica um pouco mais escura, como o piso embaixo
-	var water: Array = Sprites.seq("water/water_") if flooded else []
-	if not water.is_empty():
-		var wt: Texture2D = water[int(t * WATER_FPS) % water.size()]
-		var alt := Color(0.86, 0.9, 0.97)
-		for y in mh:
-			for x in mw:
-				var wtt: int = tiles[y * mw + x]
-				if wtt != G.T_HARD and wtt != G.T_FALLEN:
-					draw_texture_rect(wt, Rect2(x * T, y * T, T, T), false, Color.WHITE if (x + y) % 2 == 0 else alt)
 
 	# ---- arena: só o que muda (mesas animadas, blocos queimando, itens); o resto está na ArenaLayer
 	for y in mh:
@@ -414,6 +446,7 @@ func _draw() -> void:
 			elif int(t * 10) % 2 == 0:
 				draw_rect(Rect2(c + Vector2(5, -12), Vector2(5, 5)), Color(1, 0.85, 0.2))
 
+	_flush_wade()
 	# ---- fogo
 	var fa := 0.85 + 0.15 * sin(t * 30.0)
 	for k in flames.size():
@@ -478,6 +511,7 @@ func _draw() -> void:
 				draw_circle(center + Vector2(cos(a) * 9.0, -15.0 + sin(a) * 3.0), 2.0, Color(0.6, 0.85, 1.0, 0.95))
 		tags.append([id, Vector2(center.x, r.position.y - 3), col])
 
+	_flush_wade()
 	# ---- jacarés saindo da água (por cima dos jogadores que estão perto) e gotas caindo
 	if flooded:
 		_draw_gators()
@@ -525,6 +559,7 @@ const GATOR_H := 52.0      # altura do jacaré na tela (largura 32): sprite quad
 const RAIN_DROPS := 70
 const RAIN_FALL := 0.9      # segundos caindo; depois 0,3 s de respingo
 const RAIN_SPLASH := 0.3
+var _rain_seeds := PackedVector2Array()   # sementes fixas de cada gota (calculadas uma vez)
 
 
 func _gator_center(g: Array) -> Vector2:
@@ -564,28 +599,68 @@ func _draw_wading(tex: Texture2D, r: Rect2, col: Color, moving: bool, seed_id: i
 		Rect2(0, ts.y * cut, ts.x, ts.y * (1.0 - cut)), col * WADE_TINT)
 	var line := Vector2(r.position.x + r.size.x * 0.5, r.position.y + T * cut + 1.0)
 	var a := col.a
+	# as ondinhas vão para um lote (_flush_wade desenha todas de uma vez); as elipses vêm prontas do cache
 	# ondinha em volta dos pés (frente da elipse), pulsando de leve
 	var rx := 9.0 + 0.8 * sin(t * 4.0 + seed_id)
-	draw_polyline(_ellipse(line, rx, rx * 0.33, 0.15, PI - 0.15, 10), Color(0.75, 0.9, 1.0, 0.65 * a), 1.0)
+	_wade_into(line, _ellipse(rx, false), Color(0.75, 0.9, 1.0, 0.65 * a))
 	if moving:
 		# andando: dois anéis abrindo e sumindo
 		for k in 2:
 			var ph := fposmod(t * 2.0 + k * 0.5 + seed_id * 0.13, 1.0)
 			var rr := rx + 2.0 + ph * 8.0
-			draw_polyline(_ellipse(line, rr, rr * 0.33, 0.0, TAU, 20), Color(0.8, 0.93, 1.0, 0.55 * (1.0 - ph) * a), 1.0)
+			_wade_into(line, _ellipse(rr, true), Color(0.8, 0.93, 1.0, 0.55 * (1.0 - ph) * a))
 
 
-func _ellipse(c: Vector2, rx: float, ry: float, a0: float, a1: float, n: int) -> PackedVector2Array:
+var _wade_pts := PackedVector2Array()
+var _wade_cols := PackedColorArray()
+
+
+func _wade_into(c: Vector2, pts: PackedVector2Array, col: Color) -> void:
+	for k in pts.size() - 1:
+		_wade_pts.append(c + pts[k])
+		_wade_pts.append(c + pts[k + 1])
+		_wade_cols.append(col)
+
+
+## Desenha as ondinhas acumuladas por _draw_wading numa chamada só.
+func _flush_wade() -> void:
+	if not _wade_pts.is_empty():
+		draw_multiline_colors(_wade_pts, _wade_cols, 1.0)
+		_wade_pts.clear()
+		_wade_cols.clear()
+
+
+## Elipse achatada (altura = 1/3 da largura) centrada na origem: só a frente (meia elipse de baixo)
+## ou inteira. Guardada por raio arredondado a 0,5 px: antes eram ~1000 senos/cossenos por quadro.
+var _ellipses := {}
+
+
+func _ellipse(rx: float, full: bool) -> PackedVector2Array:
+	var q := int(round(rx * 2.0))
+	var key := q * 2 + (1 if full else 0)
+	if _ellipses.has(key):
+		return _ellipses[key]
+	var r := q * 0.5
+	var n := 20 if full else 10
+	var a0 := 0.0 if full else 0.15
+	var a1 := TAU if full else PI - 0.15
 	var pts := PackedVector2Array()
 	for i in n + 1:
 		var ang := lerpf(a0, a1, float(i) / n)
-		pts.append(c + Vector2(cos(ang) * rx, sin(ang) * ry))
+		pts.append(Vector2(cos(ang) * r, sin(ang) * r * 0.33))
+	_ellipses[key] = pts
 	return pts
 
 
 ## Círculo escuro no chão: cresce até 32x32; cheio, a borda pulsa (jacaré armado).
 ## Antes de andar, uma marola aparece na próxima casa (dá tempo de sair do caminho).
 func _draw_holes() -> void:
+	_draw_splashes()
+	# bolhas e anéis pequenos de todos os jacarés vão juntos em 2 chamadas no fim (antes, uma por anel)
+	_bub_pts.clear()
+	_bub_cols.clear()
+	_ring_pts.clear()
+	_ring_cols.clear()
 	for g in gators:
 		if g.size() > 7 and int(g[7]) > 0:
 			_draw_gator_tell(g)
@@ -596,12 +671,55 @@ func _draw_holes() -> void:
 		draw_circle(c, radius, Color(0.09, 0.17, 0.36, 0.7 + 0.25 * size))
 		if size >= 0.999 or int(g[2]) != G.GS_GROW:
 			var a := 0.5 + 0.35 * sin(t * 6.0)
-			draw_arc(c, radius, 0.0, TAU, 28, Color(0.05, 0.11, 0.26, a), 2.0)
+			draw_arc(c, radius, 0.0, TAU, 20, Color(0.05, 0.11, 0.26, a), 2.0)
 			# bolhas subindo: sinal de que tem jacaré embaixo
 			for k in 2:
 				var ph := fposmod(t * 0.9 + k * 0.5 + float(g[0]) * 0.37, 1.0)
-				draw_arc(c + Vector2((k * 2 - 1) * 5.0, 2.0 - ph * 4.0), 1.5 + ph * 1.5, 0.0, TAU, 10,
-					Color(0.7, 0.9, 1.0, 0.7 * (1.0 - ph)), 1.0)
+				_ring_into(_bub_pts, _bub_cols, c + Vector2((k * 2 - 1) * 5.0, 2.0 - ph * 4.0), 1.5 + ph * 1.5,
+					Color(0.7, 0.9, 1.0, 0.7 * (1.0 - ph)), SPLASH_RING)
+	if not _ring_pts.is_empty():
+		draw_multiline_colors(_ring_pts, _ring_cols, 1.5)
+	if not _bub_pts.is_empty():
+		draw_multiline_colors(_bub_pts, _bub_cols, 1.0)
+
+
+var _bub_pts := PackedVector2Array()
+var _bub_cols := PackedColorArray()
+var _ring_pts := PackedVector2Array()
+var _ring_cols := PackedColorArray()
+## Círculo unitário de 16 lados (anéis maiores da marola).
+const RING16: Array[Vector2] = [Vector2(1, 0), Vector2(0.9239, 0.3827), Vector2(0.7071, 0.7071),
+	Vector2(0.3827, 0.9239), Vector2(0, 1), Vector2(-0.3827, 0.9239), Vector2(-0.7071, 0.7071),
+	Vector2(-0.9239, 0.3827), Vector2(-1, 0), Vector2(-0.9239, -0.3827), Vector2(-0.7071, -0.7071),
+	Vector2(-0.3827, -0.9239), Vector2(0, -1), Vector2(0.3827, -0.9239), Vector2(0.7071, -0.7071),
+	Vector2(0.9239, -0.3827), Vector2(1, 0)]
+
+
+## Acrescenta um anel (segmentos de `unit` escalados por r em volta de c) a um lote de draw_multiline_colors.
+func _ring_into(pts: PackedVector2Array, cols: PackedColorArray, c: Vector2, r: float, col: Color, unit: Array[Vector2]) -> void:
+	for k in unit.size() - 1:
+		pts.append(c + unit[k] * r)
+		pts.append(c + unit[k + 1] * r)
+		cols.append(col)
+
+
+## Jacaré espantado pela explosão: respingo (anéis brancos abrindo e gotas) onde ele foi parar.
+const SPLASH_T := 0.6
+
+
+func _draw_splashes() -> void:
+	while not _splashes.is_empty() and t - float(_splashes[0][0]) > SPLASH_T:
+		_splashes.pop_front()
+	for s in _splashes:
+		var ph := clampf((t - float(s[0])) / SPLASH_T, 0.0, 1.0)
+		var c := (Vector2(s[1]) + Vector2(0.5, 0.5)) * float(G.TILE)
+		for k in 2:
+			var r := 5.0 + (ph + k * 0.25) * 14.0
+			draw_arc(c, r, 0.0, TAU, 24, Color(0.9, 0.97, 1.0, 0.8 * (1.0 - ph)), 2.0 - k)
+		for k in 6:
+			var ang := k * TAU / 6.0 + 0.4
+			var p := c + Vector2(cos(ang), sin(ang) * 0.6) * (4.0 + ph * 12.0) + Vector2(0, -10.0 * ph * (1.0 - ph) * 2.0)
+			draw_circle(p, 1.5 * (1.0 - ph) + 0.5, Color(0.85, 0.95, 1.0, 0.9 * (1.0 - ph)))
 
 
 ## Aviso de que o jacaré vai andar: anéis abrindo e uma sombra escura crescendo na próxima casa,
@@ -616,11 +734,11 @@ func _draw_gator_tell(g: Array) -> void:
 	for k in 2:
 		var ph := fposmod(t * 1.6 + k * 0.5, 1.0)
 		var r := 4.0 + ph * 11.0
-		draw_arc(c, r, 0.0, TAU, 24, Color(0.75, 0.9, 1.0, 0.75 * (1.0 - ph)), 1.5)
+		_ring_into(_ring_pts, _ring_cols, c, r, Color(0.75, 0.9, 1.0, 0.75 * (1.0 - ph)), RING16)
 	for k in 3:
 		var ph := fposmod(t * 1.8 + k / 3.0, 1.0)
 		var p := from.lerp(c, ph)
-		draw_arc(p + Vector2(0, -2.0 * ph), 1.5, 0.0, TAU, 8, Color(0.75, 0.9, 1.0, 0.8 * (1.0 - ph)), 1.0)
+		_ring_into(_bub_pts, _bub_cols, p + Vector2(0, -2.0 * ph), 1.5, Color(0.75, 0.9, 1.0, 0.8 * (1.0 - ph)), SPLASH_RING)
 
 
 ## Jacaré saindo do buraco: só aparece a parte acima da linha d'água (máscara), com o
@@ -677,15 +795,34 @@ func _draw_rain() -> void:
 	var w := mw * T
 	var h := mh * T
 	var cycle := RAIN_FALL + RAIN_SPLASH
+	if _rain_seeds.is_empty():
+		for i in RAIN_DROPS:
+			_rain_seeds.append(Vector2(fposmod(sin(i * 12.9898) * 43758.5453, 1.0), fposmod(sin(i * 78.233) * 12345.678, 1.0)))
+	# tudo numa chamada só para as gotas caindo e outra para os respingos (antes eram 70 por quadro)
+	var drops := PackedVector2Array()
+	var rings := PackedVector2Array()
+	var ring_cols := PackedColorArray()
 	for i in RAIN_DROPS:
-		var seed_a := fposmod(sin(i * 12.9898) * 43758.5453, 1.0)
-		var seed_b := fposmod(sin(i * 78.233) * 12345.678, 1.0)
+		var seed_a: float = _rain_seeds[i].x
+		var seed_b: float = _rain_seeds[i].y
 		var ph := fposmod(t / cycle + seed_a, 1.0) * cycle
 		var land := Vector2(seed_b * w, fposmod(seed_a * 7.31 + floorf(t / cycle + seed_a) * 0.618, 1.0) * h)
 		if ph < RAIN_FALL:
-			var f := ph / RAIN_FALL
-			var p := land + Vector2(28.0, -110.0) * (1.0 - f)
-			draw_line(p, p + Vector2(-2.5, 9.0), Color(0.8, 0.92, 1.0, 0.75), 1.5)
+			var p := land + Vector2(28.0, -110.0) * (1.0 - ph / RAIN_FALL)
+			drops.append(p)
+			drops.append(p + Vector2(-2.5, 9.0))
 		else:
 			var s := (ph - RAIN_FALL) / RAIN_SPLASH
-			draw_arc(land + Vector2(0, 7), 1.5 + s * 5.0, 0.0, TAU, 12, Color(0.78, 0.9, 1.0, 0.6 * (1.0 - s)), 1.0)
+			var c := land + Vector2(0, 7)
+			var r := 1.5 + s * 5.0
+			_ring_into(rings, ring_cols, c, r, Color(0.78, 0.9, 1.0, 0.6 * (1.0 - s)), SPLASH_RING)
+	if not drops.is_empty():
+		draw_multiline(drops, Color(0.8, 0.92, 1.0, 0.75), 1.5)
+	if not rings.is_empty():
+		draw_multiline_colors(rings, ring_cols, 1.0)
+
+
+## Círculo unitário de 8 lados (respingo das gotas).
+const SPLASH_RING: Array[Vector2] = [Vector2(1, 0), Vector2(0.7071, 0.7071), Vector2(0, 1),
+	Vector2(-0.7071, 0.7071), Vector2(-1, 0), Vector2(-0.7071, -0.7071), Vector2(0, -1),
+	Vector2(0.7071, -0.7071), Vector2(1, 0)]
